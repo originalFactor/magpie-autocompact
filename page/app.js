@@ -185,7 +185,7 @@
     const key = def.path.join(".");
     const slot = h("span", { class: "error-text", role: "alert" });
     errorSlots.set(key, slot);
-    const own = getPath(ctx.layer, def.path) !== undefined;
+    const own = def.own ?? getPath(ctx.layer, def.path) !== undefined;
     const reset = own && !def.noReset
       ? h("button", { type: "button", class: "link", title: "清除此项，恢复继承或默认值", onclick() { ctx.set(def.path, undefined); renderMain(); touch(); } }, "重置")
       : null;
@@ -221,12 +221,6 @@
         return h("input", { type: "text", value: value ?? "", placeholder, spellcheck: "false", oninput: (e) => commit(textOf(e.target)) });
       case "textarea":
         return h("textarea", { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", oninput: (e) => commit(textOf(e.target)) });
-      case "json": {
-        const raw = value === undefined ? "" : JSON.stringify(value, null, 2);
-        return h("textarea", { rows: def.rows ?? 5, placeholder: "{ \"pool-name\": [\"key\"] }", spellcheck: "false", class: "mono", value: raw,
-          onchange(e) { try { const parsed = e.target.value.trim() ? JSON.parse(e.target.value) : undefined; if (parsed !== undefined && !isObj(parsed)) throw new Error("必须是对象"); e.target.classList.remove("bad"); commit(parsed); }
-            catch (error) { e.target.classList.add("bad"); showStatus(`${def.label} JSON 无效：${error.message}`, "error"); } } });
-      }
       case "int": case "ratio":
         return h("input", { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1", oninput: (e) => commit(numberOf(e.target)) });
       case "bool": {
@@ -276,7 +270,7 @@
 
   const simple = (ctx, def) => field(ctx, def, control(ctx, def));
 
-  // 字符串列表（baseURL / key / models 数组）。
+  // 字符串列表（baseURL / balance_key / models 数组）。
   function listEditor(ctx, def, { write, read }) {
     const wrap = h("div", { class: "list" });
     const rows = () => read();
@@ -298,12 +292,10 @@
   }
 
   function urlOrKeyField(ctx, def) {
-    const names = def.path[0] === "key" ? ["key", "apiKey"].filter((n) => ctx.layer[n] !== undefined) : [def.path[0]];
-    if (!names.length) names.push(def.path[0]);
-    const read = () => asList(ctx.layer[names[0]]).map(String);
+    const read = () => asList(getPath(ctx.layer, def.path)).map(String);
     const write = (items) => {
       const value = items.length === 0 || (items.length === 1 && items[0] === "") ? undefined : items.length === 1 ? items[0] : items;
-      for (const n of names) ctx.set([n], value);
+      ctx.set(def.path, value);
     };
     return field(ctx, def, listEditor(ctx, def, { read, write }));
   }
@@ -327,31 +319,132 @@
     return wrap;
   }
 
-  function keyPoolsField(ctx, def) {
-    const wrap = h("div", { class: "key-pools" });
-    const pools = () => isObj(ctx.layer.keyPools) ? ctx.layer.keyPools : {};
-    const write = (next) => ctx.set(["keyPools"], Object.keys(next).length ? next : undefined);
+  function secretInput(label, value, write) {
+    const input = h("input", { type: "password", value: value ?? "", autocomplete: "off", spellcheck: "false", "aria-label": label,
+      oninput: (e) => { write(e.target.value); touch(); } });
+    return h("label", { class: "inline grow" }, label, h("div", { class: "row" }, input,
+      h("button", { type: "button", class: "icon", title: `显示/隐藏${label}`, "aria-label": `显示/隐藏${label}`, onclick() { input.type = input.type === "text" ? "password" : "text"; } }, "👁")));
+  }
+
+  // 任意嵌套选项按实际类型编辑；对象键与数组位置不解析为路径，保留自定义字段。
+  function valueEditor(read, write, label) {
+    const wrap = h("div", { class: "value-editor stack" });
+    const kindOf = (value) => value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    const defaults = { string: "", number: 0, boolean: false, null: null, object: {}, array: [] };
+    const types = { string: "文本", number: "数值", boolean: "布尔", null: "空值", object: "对象", array: "列表" };
     const render = () => {
-      fill(wrap, ...Object.entries(pools()).map(([name, raw], index) => {
-        const keys = Array.isArray(raw) ? raw : [raw];
-        const card = h("div", { class: "key-pool" });
-        const keyRows = h("div", { class: "list" });
-        const renderKeys = () => fill(keyRows, ...keys.map((key, i) => h("div", { class: "row" },
-          h("input", { type: "password", value: key, autocomplete: "off", spellcheck: "false", placeholder: "sk-…", "aria-label": `${name} 密钥 ${i + 1}`,
-            oninput(e) { keys[i] = e.target.value; write({ ...pools(), [name]: keys }); touch(); } }),
-          h("button", { type: "button", class: "icon", title: "移除密钥", onclick() { keys.splice(i, 1); write({ ...pools(), [name]: keys }); render(); touch(); } }, "✕"))),
-          h("button", { type: "button", class: "ghost", onclick() { keys.push(""); write({ ...pools(), [name]: keys }); render(); touch(); } }, "添加密钥"));
-        const nameInput = h("input", { type: "text", value: name, placeholder: "池名称", spellcheck: "false", "aria-label": `密钥池 ${index + 1} 名称`,
-          onchange(e) { const nextName = e.target.value.trim(); if (!nextName || (nextName !== name && Object.hasOwn(pools(), nextName))) { e.target.value = name; showStatus("密钥池名称不能为空或重复", "error"); return; }
-            const next = {}; for (const [key, value] of Object.entries(pools())) next[key === name ? nextName : key] = value; write(next); render(); touch(); } });
-        renderKeys();
-        fill(card, h("div", { class: "row" }, nameInput,
-          h("button", { type: "button", class: "icon", title: "移除密钥池", onclick() { const next = { ...pools() }; delete next[name]; write(next); render(); touch(); } }, "✕")), keyRows);
-        return card;
-      }), h("button", { type: "button", class: "ghost", onclick() { let name = "pool", i = 2; while (Object.hasOwn(pools(), name)) name = `pool-${i++}`; write({ ...pools(), [name]: [""] }); render(); touch(); } }, "添加密钥池"));
+      const value = read(), kind = kindOf(value);
+      if (kind === "object" || kind === "array") {
+        const entries = kind === "array" ? value.map((item, index) => [String(index), item]) : Object.entries(value);
+        const put = (key, next) => {
+          const current = read();
+          write(kind === "array" ? current.map((item, index) => String(index) === key ? next : item)
+            : Object.fromEntries(Object.entries(current).map(([name, item]) => [name, name === key ? next : item])));
+        };
+        fill(wrap, ...entries.map(([key, item]) => {
+          const childLabel = `${label}.${key}`;
+          const name = kind === "array" ? h("span", { class: "inline-title grow" }, `第 ${Number(key) + 1} 项`)
+            : h("input", { type: "text", value: key, "aria-label": `${childLabel} 名称`, spellcheck: "false", onchange(e) {
+              const next = e.target.value;
+              if (!next.trim() || (next !== key && Object.hasOwn(read(), next))) { e.target.value = key; showStatus("名称不能为空或重复", "error"); return; }
+              write(Object.fromEntries(Object.entries(read()).map(([name, entry]) => [name === key ? next : name, entry]))); render(); touch();
+            } });
+          const type = h("select", { "aria-label": `${childLabel} 类型`, onchange(e) { put(key, clone(defaults[e.target.value])); render(); touch(); } },
+            Object.entries(types).map(([id, text]) => h("option", { value: id, selected: kindOf(item) === id }, text)));
+          return h("div", { class: "value-entry stack" }, h("div", { class: "row" }, name, type,
+            h("button", { type: "button", class: "icon", "aria-label": `移除 ${childLabel}`, onclick() {
+              write(kind === "array" ? read().filter((_, index) => String(index) !== key) : Object.fromEntries(Object.entries(read()).filter(([name]) => name !== key)));
+              render(); touch();
+            } }, "✕")), valueEditor(() => read()[key], (next) => put(key, next), childLabel));
+        }), h("button", { type: "button", class: "ghost", onclick() {
+          if (kind === "array") write([...read(), ""]);
+          else write({ ...read(), [uniqueName("option", read())]: "" });
+          render(); touch();
+        } }, kind === "array" ? `添加 ${label} 列表项` : `添加 ${label} 字段`));
+      } else if (kind === "boolean") {
+        fill(wrap, h("select", { "aria-label": label, onchange(e) { write(e.target.value === "true"); touch(); } },
+          h("option", { value: "true", selected: value === true }, "是"), h("option", { value: "false", selected: value === false }, "否")));
+      } else if (kind === "null") fill(wrap, h("span", { class: "hint" }, "null"));
+      else fill(wrap, h(kind === "string" ? "textarea" : "input", { type: kind === "number" ? "number" : undefined, step: "any", rows: 2,
+        value, "aria-label": label, spellcheck: "false", oninput(e) {
+          if (kind === "number" && (!e.target.value.trim() || !Number.isFinite(Number(e.target.value)))) return;
+          write(kind === "number" ? Number(e.target.value) : e.target.value); touch();
+        } }));
     };
     render();
-    return field(ctx, def, wrap);
+    return wrap;
+  }
+
+  function keyConfigField(ctx, def) {
+    const read = () => ctx.layer.key ?? ctx.layer.apiKey;
+    const inherited = ctx.inherited.key ?? ctx.inherited.apiKey;
+    const write = (value) => { ctx.set(["key"], value); ctx.set(["apiKey"], undefined); };
+    const entries = () => asList(read());
+    const wrap = h("div", { class: "stack" });
+    const update = (index, value) => {
+      const next = entries().slice(); next[index] = value;
+      write(Array.isArray(read()) || next.length !== 1 ? next : next[0]);
+    };
+    const credential = (get, set, label) => {
+      const box = h("div", { class: "stack" });
+      let login;
+      try { const parsed = JSON.parse(get() ?? ""); if (isObj(parsed) && (Object.hasOwn(parsed, "username") || Object.hasOwn(parsed, "secret"))) login = parsed; } catch {}
+      const render = () => {
+        const mode = h("select", { "aria-label": `${label} 格式`, onchange(e) {
+          if (e.target.value === "login") { login = login ?? { username: "", secret: "" }; set(JSON.stringify(login)); }
+          else { login = undefined; set(""); }
+          render(); touch();
+        } }, h("option", { value: "token", selected: !login }, "令牌 / Cookie"), h("option", { value: "login", selected: !!login }, "账号登录"));
+        fill(box, mode, login ? h("div", { class: "model-grid" },
+          h("label", { class: "inline" }, `${label} 用户名`, h("input", { type: "text", value: login.username ?? "", "aria-label": `${label} 用户名`, oninput(e) { login.username = e.target.value; set(JSON.stringify(login)); touch(); } })),
+          secretInput(`${label} 登录口令`, login.secret, (value) => { login.secret = value; set(JSON.stringify(login)); }))
+          : secretInput(label, get(), set),
+          h("button", { type: "button", class: "link", onclick() { set(undefined); login = undefined; render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
+      };
+      render(); return box;
+    };
+    const render = () => {
+      fill(wrap, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
+        ...entries().map((entry, index) => {
+          const get = () => entries()[index];
+          const pool = isObj(entry) && Object.hasOwn(entry, "keys");
+          const set = (key, value) => {
+            const current = get(); const next = isObj(current) ? { ...current } : { key: current };
+            if (value === undefined) delete next[key]; else next[key] = value;
+            update(index, next);
+          };
+          const label = `账号 ${index + 1}`;
+          const metadata = (key, text) => h("label", { class: "inline" }, text, h("input", { type: "text", value: entry?.[key] ?? "", "aria-label": `${label} ${key}`, spellcheck: "false", oninput(e) { set(key, textOf(e.target)); touch(); } }));
+          const keys = h("div", { class: "stack" });
+          const renderKeys = () => fill(keys, ...(get().keys ?? []).map((binding, keyIndex) => {
+            const keyLabel = `${label} 池密钥 ${keyIndex + 1}`;
+            const current = () => get().keys[keyIndex];
+            const put = (key, value) => {
+              const item = current(); const next = isObj(item) ? { ...item } : { key: item };
+              if (value === undefined) delete next[key]; else next[key] = value;
+              set("keys", get().keys.map((item, i) => i === keyIndex ? next : item));
+            };
+            return h("div", { class: "key-pool" }, secretInput(keyLabel, isObj(binding) ? binding.key : binding, (value) => {
+              if (isObj(current())) put("key", value);
+              else set("keys", get().keys.map((item, i) => i === keyIndex ? value : item));
+            }), credential(() => current()?.cred, (value) => put("cred", value), `${keyLabel} cred`),
+            secretInput(`${keyLabel} balance_key`, binding?.balance_key, (value) => put("balance_key", value || undefined)),
+            h("button", { type: "button", class: "link", onclick() { set("keys", get().keys.filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
+          }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...get().keys, ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
+          if (pool) renderKeys();
+          return h("div", { class: "model" }, h("div", { class: "row" }, h("strong", { class: "grow" }, pool ? `${label} · 密钥池` : label),
+            h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")),
+            h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
+            pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
+            credential(() => get()?.cred, (value) => set("cred", value), `${label} cred`),
+            secretInput(`${label} balance_key`, entry?.balance_key, (value) => set("balance_key", value || undefined)));
+        }), h("div", { class: "model-toolbar" },
+          inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
+          h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
+          h("button", { type: "button", class: "ghost", onclick() { write([...entries(), { keys: [""] }]); render(); touch(); } }, "添加账号池")));
+    };
+    render();
+    return field({ ...ctx, set: (_, value) => write(value) }, { ...def, own: read() !== undefined }, wrap);
   }
 
   function headersField(ctx, def) {
@@ -650,25 +743,26 @@
           setPath(cur(), path, list.length ? list : undefined);
         });
       };
-      const variantKeys = isObj(model.variants) ? Object.keys(model.variants) : [];
-      const variants = chips("推理档位（variants）", L.LEVELS, variantKeys, (level, on) => {
-        const next = isObj(cur().variants) ? { ...cur().variants } : {};
-        if (on) next[level] ??= {}; else delete next[level];
-        setPath(cur(), ["variants"], Object.keys(next).length ? next : undefined);
-      });
+      const variants = h("div", { class: "stack" });
+      const renderVariants = () => fill(variants,
+        h("span", { class: "inline-title" }, "推理档位（variants）"),
+        h("select", { "aria-label": `${alias} 添加推理档位`, onchange(e) {
+          if (!e.target.value) return;
+          cur().variants = { ...cur().variants, [e.target.value]: cur().variants?.[e.target.value] ?? {} };
+          renderVariants(); sync();
+        } }, h("option", { value: "" }, "添加标准推理档位…"), L.LEVELS.map((level) => h("option", { value: level }, level))),
+        valueEditor(() => cur().variants ?? {}, (value) => { cur().variants = value; sync(); }, `${alias} variants`));
+      renderVariants();
       const headers = kvList(
         () => (isObj(cur().headers) ? Object.entries(cur().headers) : []),
         (entries) => { setPath(cur(), ["headers"], entries.length ? Object.fromEntries(entries) : undefined); sync(); }, "添加请求头");
-      const options = h("textarea", { rows: 4, spellcheck: "false", class: "mono", placeholder: "{ }", "aria-label": `${alias} options`,
-        value: isObj(model.options) ? JSON.stringify(model.options, null, 2) : "",
-        onchange(e) {
-          const raw = e.target.value.trim();
-          try {
-            const parsed = raw === "" ? undefined : JSON.parse(raw);
-            if (parsed !== undefined && !isObj(parsed)) throw new Error("必须是对象");
-            setPath(cur(), ["options"], parsed); e.target.classList.remove("bad"); sync();
-          } catch (error) { e.target.classList.add("bad"); showStatus(`模型 ${alias} 的 options 无效：${error.message}`, "error"); }
-        } });
+      const options = valueEditor(() => cur().options ?? {}, (value) => { cur().options = value; sync(); }, `${alias} options`);
+      const knownFields = new Set(["id", "name", "keys", "tool_call", "reasoning", "temperature", "attachment", "limit", "modalities", "cost", "variants", "headers", "options"]);
+      const extraFields = valueEditor(() => Object.fromEntries(Object.entries(cur()).filter(([key]) => !knownFields.has(key))), (value) => {
+        if (Object.keys(value).some((key) => knownFields.has(key))) { showStatus("此名称已有专用表单，请在对应字段编辑。", "error"); return; }
+        for (const key of Object.keys(cur())) if (!knownFields.has(key)) delete cur()[key];
+        models()[alias] = { ...cur(), ...value }; sync();
+      }, `${alias} 其他元数据`);
 
       return h("div", { class: "model" },
         h("div", { class: "row" },
@@ -691,6 +785,7 @@
         variants,
         h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), headers),
         h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), options),
+        h("details", {}, h("summary", {}, "其他元数据"), extraFields),
         h("div", { class: "row model-actions" },
           h("button", { type: "button", class: "secondary small", onclick(e) {
             run(e.currentTarget, async () => {
@@ -713,16 +808,17 @@
     const provider = kind === "provider";
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
     const out = [];
-    if (provider) out.push({ title: "基本", fields: [
+    out.push({ title: "基本", fields: [
       { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
       { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
       { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
       { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
-      { type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" },
+      ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" }] : []),
     ] });
     out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
-      { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "字符串或 JSON 数组。每项注册为独立 Magpie 账号；对象可绑定 cred（签到凭据），池对象可用 keys。" },
+      { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "每项注册为独立 Magpie 账号。可填写账号 ID、显示名称、cred（签到凭据）和 balance_key；账号池可添加多把密钥并分别绑定凭据。" },
+      { type: "urls", path: ["balance_key"], label: "余额查询密钥", wide: true, secret: true, addLabel: "添加余额查询密钥", hint: "可选；不填时使用 API key。账号或池内密钥的 balance_key 优先于此配置。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
@@ -771,15 +867,7 @@
   function renderField(ctx, def) {
     switch (def.type) {
       case "urls": return urlOrKeyField(ctx, def);
-      case "keys": return urlOrKeyField(ctx, def);
-      case "keyConfig": {
-        const value = getPath(ctx.layer, def.path) ?? ctx.layer.apiKey;
-        return field(ctx, def, h("input", { type: "password", class: "mono", autocomplete: "off", spellcheck: "false", "aria-label": def.label,
-          value: value === undefined ? "" : JSON.stringify(value), placeholder: '"sk-…" 或 [{"key":"sk-…","cred":"…"},{"id":"pool1","name":"Pool 1","keys":["sk-…"]}]',
-          onchange(e) { try { const parsed = e.target.value.trim() ? JSON.parse(e.target.value) : undefined; if (parsed !== undefined && typeof parsed !== "string" && !Array.isArray(parsed) && !isObj(parsed)) throw new Error("必须是字符串、数组或对象"); e.target.classList.remove("bad"); ctx.set(def.path, parsed); ctx.set(["apiKey"], undefined); touch(); }
-            catch (error) { e.target.classList.add("bad"); showStatus(`API key JSON 无效：${error.message}`, "error"); } } }));
-      }
-      case "json": return control(ctx, def);
+      case "keyConfig": return keyConfigField(ctx, def);
       case "headers": return headersField(ctx, def);
       case "prompt": return promptField(ctx, def);
       case "templates": return templatesField(ctx, def);

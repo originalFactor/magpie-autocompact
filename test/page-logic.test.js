@@ -313,7 +313,7 @@ test("全局和模板显示完整公共配置并正确呈现继承值", async ()
     templates: { t: { maxMessages: 40 } },
   }));
   const checkFields = () => {
-    for (const label of ["Base URL", "API key / 账号池", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+    for (const label of ["启用", "显示名称", "上游协议", "图标 URL / 路径", "Base URL", "API key / 账号池", "余额查询密钥", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现在完整表单中`);
     }
   };
@@ -429,7 +429,8 @@ test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭�
   assert.equal(page.byLabel("签到凭据（credential）"), undefined);
   assert.match(page.roots.main.textContent, /每个 API key 配置的 cred 字段读取/);
   assert.match(page.roots.main.textContent, /每个 API key 账号会分别注册并执行签到/);
-  assert.match(page.byLabel("API key / 账号池").value, /account-refresh/);
+  assert.equal(page.byLabel("账号 1 API key").value, "api-key");
+  assert.equal(page.byLabel("账号 1 cred").value, "account-refresh");
   assert.match(page.roots.main.textContent, /Xingchi/);
   page.byLabel("签到方式").fire("change", "custom");
   page.byLabel("自定义方式").fire("change", "code");
@@ -521,6 +522,137 @@ test("全局与模板签到编辑器可用，超时 0 阻止保存，重置嵌�
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().templates.t.checkin, { type: "code" });
   assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
+const clickButton = (page, text) => {
+  const button = page.all().find((el) => el.tag === "button" && el.textContent === text);
+  assert.ok(button, `找不到按钮：${text}`);
+  return button.fire("click");
+};
+
+test("API key 简写、兼容别名和账号池通过表单编辑，未修改保留原格式", async () => {
+  for (const source of ["one", { key: "one", cred: "token", extra: "keep" }, ["one", { id: "pool", keys: ["two", { key: "three", cred: "third" }] }]]) {
+    const page = await loadPage(wrap({ baseURL: base.baseURL, apiKey: source }));
+    await page.roots.save.fire("click");
+    assert.deepEqual(page.saved().providers.main.apiKey, source);
+    page.byLabel("账号 1 API key").fire("input", "edited");
+    await page.roots.save.fire("click");
+    const result = page.saved().providers.main;
+    assert.equal(Object.hasOwn(result, "apiKey"), false);
+    const first = Array.isArray(result.key) ? result.key[0] : result.key;
+    assert.equal(typeof first === "string" ? first : first.key, "edited");
+    if (typeof source === "object" && !Array.isArray(source)) assert.equal(first.extra, "keep");
+    if (Array.isArray(source)) assert.deepEqual(result.key[1], source[1]);
+  }
+});
+
+test("账号池逐密钥编辑凭据、余额密钥和账号登录，保存不串改其他账号", async () => {
+  const page = await loadPage(wrap({ ...base, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }));
+  page.byLabel("账号 2 池密钥 1").fire("input", "new-second");
+  page.byLabel("账号 2 池密钥 1 cred").fire("input", "second-cred");
+  page.byLabel("账号 2 池密钥 2 balance_key").fire("input", "third-balance");
+  page.byLabel("账号 2 cred 格式").fire("change", "login");
+  page.byLabel("账号 2 cred 用户名").fire("input", "alice");
+  page.byLabel("账号 2 cred 登录口令").fire("input", "login-secret");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [{ key: "first", cred: "first-cred" }, {
+    id: "pool", cred: JSON.stringify({ username: "alice", secret: "login-secret" }), keys: [
+      { key: "new-second", cred: "second-cred" }, { key: "third", cred: "third-cred", extra: true, balance_key: "third-balance" },
+    ],
+  }]);
+  page.byLabel("账号 2 池密钥 1 cred").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.key[1].keys[0].cred, "", "空凭据显式覆盖默认值");
+  clickButton(page, "清除 账号 2 池密钥 1 cred（使用默认凭据）");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main.key[1].keys[0], "cred"), false);
+});
+
+test("表单添加删除账号和池密钥，空密钥阻止保存", async () => {
+  const page = await loadPage(wrap({ ...base }));
+  clickButton(page, "添加账号池");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.match(page.roots.status.textContent, /无法保存/);
+  page.byLabel("账号 2 池密钥 1").fire("input", "pool-one");
+  clickButton(page, "添加 账号 2 池密钥");
+  page.byLabel("账号 2 池密钥 2").fire("input", "pool-two");
+  clickButton(page, "移除 账号 2 池密钥 1");
+  clickButton(page, "添加 API key 账号");
+  page.byLabel("账号 3 API key").fire("input", "last");
+  page.byLabel("移除 账号 1").fire("click");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [{ keys: ["pool-two"] }, "last"]);
+});
+
+test("账号继承复制与重置隔离全局、模板和供应商，余额密钥支持多项", async () => {
+  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { global: { key: { key: "global", cred: "global-cred" } }, templates: { t: {} } }));
+  for (const name of ["t", "main"]) {
+    page.nav(name).fire("click");
+    assert.equal(page.byLabel("账号 1 API key"), undefined);
+    clickButton(page, "复制继承的账号配置");
+    page.byLabel("账号 1 API key").fire("input", `${name}-key`);
+    page.byLabel("余额查询密钥").fire("input", `${name}-balance`);
+    clickButton(page, "添加余额查询密钥");
+    page.byLabel("余额查询密钥 2").fire("input", `${name}-balance-2`);
+    await page.roots.save.fire("click");
+    const layer = name === "t" ? page.saved().templates.t : page.saved().providers.main;
+    assert.deepEqual(layer.key, { key: `${name}-key`, cred: "global-cred" });
+    assert.deepEqual(layer.balance_key, [`${name}-balance`, `${name}-balance-2`]);
+    page.field("API key / 账号池").children[0].children.find((el) => el.tag === "button").fire("click");
+    await page.roots.save.fire("click");
+    const reset = name === "t" ? page.saved().templates.t : page.saved().providers.main;
+    assert.equal(Object.hasOwn(reset, "key"), false);
+    assert.equal(page.saved().global.key.key, "global");
+  }
+});
+
+test("模型 options 和 variants 表单编辑嵌套类型、自定义名称及数组并保存", async () => {
+  const page = await loadPage(wrap({ ...base, models: { m: {
+    options: { "a.b": { items: [1, false, null, "old"] }, keep: { custom: true } }, variants: { custom: { effort: "old" } }, family: "old-family",
+  } } }));
+  page.byLabel("m options.a.b.items.0").fire("input", "2.5");
+  page.byLabel("m options.a.b.items.1").fire("change", "true");
+  page.byLabel("m options.a.b.items.3").fire("input", "new");
+  page.byLabel("m variants.custom.effort").fire("input", "high");
+  page.byLabel("m 其他元数据.family").fire("input", "new-family");
+  clickButton(page, "添加 m options 字段");
+  page.byLabel("m options.option 名称").fire("change", "nested");
+  page.byLabel("m options.nested 类型").fire("change", "object");
+  clickButton(page, "添加 m options.nested 字段");
+  page.byLabel("m options.nested.option 类型").fire("change", "array");
+  clickButton(page, "添加 m options.nested.option 列表项");
+  page.byLabel("m options.nested.option.0 类型").fire("change", "null");
+  page.byLabel("m 添加推理档位").fire("change", "high");
+  clickButton(page, "添加 m variants.high 字段");
+  page.byLabel("m variants.high.option 名称").fire("change", "budget");
+  page.byLabel("m variants.high.budget 类型").fire("change", "number");
+  page.byLabel("m variants.high.budget").fire("input", "1024");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.models.m, {
+    options: { "a.b": { items: [2.5, true, null, "new"] }, keep: { custom: true }, nested: { option: [null] } },
+    variants: { custom: { effort: "high" }, high: { budget: 1024 } }, family: "new-family",
+  });
+  page.byLabel("移除 m options.a.b.items.0").fire("click");
+  page.byLabel("移除 m variants.custom").fire("click");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.models.m.options["a.b"].items, [true, null, "new"]);
+  assert.deepEqual(page.saved().providers.main.models.m.variants, { high: { budget: 1024 } });
+});
+
+test("表单密钥显示切换不修改配置，嵌套字段重名保留原值", async () => {
+  const page = await loadPage(wrap({ ...base, models: { m: { options: { first: 1, second: 2 } } } }));
+  const input = page.byLabel("账号 1 API key");
+  assert.equal(input.attrs.type, "password");
+  page.byLabel("显示/隐藏账号 1 API key").fire("click");
+  assert.equal(input.type, "text");
+  page.byLabel("显示/隐藏账号 1 API key").fire("click");
+  assert.equal(input.type, "password");
+  page.byLabel("m options.first 名称").fire("change", "second");
+  assert.match(page.roots.status.textContent, /名称不能为空或重复/);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.key, "k");
+  assert.deepEqual(page.saved().providers.main.models.m.options, { first: 1, second: 2 });
 });
 
 test("摘要引用另一供应商时页面与服务端一致", async () => {
