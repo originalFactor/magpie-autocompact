@@ -3,7 +3,7 @@
 export default async function checkin(ctx) {
   // const response = await ctx.fetch("/api/user/checkin", {
   //   method: "POST",
-  //   headers: { authorization: `Bearer ${ctx.credential}` }, // 独立 checkin.credential；不使用推理 key。
+  //   headers: { authorization: `Bearer ${ctx.credential}` }, // 使用当前 API key 账号绑定的 cred；不使用推理 key。
   //   // 仅当站点确实接受推理 API key 时才改为 headers: ctx.headers。
   // });
   // if (!response.ok) return { outcome: "failed", message: "站点签到请求失败" };

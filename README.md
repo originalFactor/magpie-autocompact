@@ -112,17 +112,18 @@ magpie models
 
 - `protocol`：接口类型，可选 `responses`、`chat`、`anthropic`。
 - `baseURL`：API 根地址，支持字符串或非空字符串数组；数组用于同供应商多地址 fallback。
-- `key` / `apiKey`：同义字段，支持字符串或非空字符串数组；数组用于密钥 fallback 和会话密钥粘性，开启余额显示时汇总去重后的密钥。同时填写时，规范化后的密钥列表及顺序必须一致。
-- `keyPools`：可选的密钥池对象，例如 `{"fast": ["key-a"], "reasoning": ["key-b", "key-c"]}`。手动声明模型可在模型对象中设置 `keyPools: "fast"` 或 `keyPools: ["fast", "reasoning"]`，只使用所选池中的密钥；省略则该模型对全部密钥（包含 `key` / `apiKey` 和所有池）可用。余额查询仍汇总全部配置密钥。
+- `key`：API key 账号配置。接受单个字符串、单个 `{ "id": "account", "name": "Account", "key": "…", "cred": "…" }`，或数组；数组中的每项注册为独立 Magpie 账号。池项格式为 `{ "id": "keypool1", "name": "KeyPool 1", "keys": ["…", { "key": "…", "cred": "…" }] }`，池整体注册为一个账号，池内密钥按顺序 fallback，余额汇总池内密钥。`id` 是稳定 key/pool 标识，`name` 是账号显示名，`cred` 与对应 key 绑定。省略 `models` 时，各 key/pool 分别请求 `/models` 并只注册其可用模型。
+- `apiKey`：`key` 的兼容别名；同时填写时内容必须一致。推荐迁移为 `key`，不再支持独立 `keyPools` 或模型级 `keyPools`。
+- `balance_key`：可选，余额查询专用密钥，支持字符串或字符串数组；配置后优先于 `key` 使用，不影响推理认证。未配置时余额查询沿用 `key`。也可在 `key` 对象或池内密钥对象中与 `cred` 并列设置 `balance_key`，仅替换该 key 的余额查询凭据。
 - `http1Only`：设为 `true` 时强制该供应商的上游请求使用 HTTP/1.1，包括模型发现、推理、原生压缩和搜索；默认 `false`，沿用运行时的协议选择。跨供应商摘要遵循目标供应商自己的配置；此项不改变 `protocol` 指定的接口类型，也不影响公共模型目录请求。
 - `rejectUnauthorized`：设为 `false` 时跳过 HTTPS 证书校验；默认 `true` 验证证书。仅用于自签名证书的开发环境，生产环境应始终验证证书。
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
 - `enableWebSocket`：设为 `true` 时向 Magpie 注册 WebSocket 传输支持；默认 `false`，仅支持 Responses 协议。实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
 - `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
-- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持 Xingchi、OmniAI、apikey.casa 内置预设、上传 JavaScript 模块和配置内代码（兼容旧本地模块配置）；`checkin.credential` 填写独立签到凭据，详见下方“供应商签到：内置预设与自定义”。
+- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持内置预设、上传 JavaScript 模块和配置内代码；签到凭据填写在每个 API key 配置的 `cred` 字段，每个账户独立注册签到，详见下方“供应商签到：内置预设与自定义”。
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
-- `models`：模型列表和别名。省略时尝试从接口获取。
+- `models`：模型列表和别名。省略时每个 key/pool 分别从上游获取。手动模型对象可设置 `keys: "alpha"` 或 `keys: ["alpha", "pool1"]`，只在指定 key/pool 账号显示；省略 `keys` 则所有账号可用。
 - `responses.enabled`：默认 `true`；设为 `false` 时跳过 Responses 原生 trigger 和 `/responses/compact` 两种压缩方法。仅适用于 Responses 协议。
 - `summary.enabled`：默认 `true`；设为 `false` 时跳过摘要阶段。
 - `enablePack`：默认 `true`；设为 `false` 时跳过打包阶段。压缩链按 Responses 原生压缩 → Summary → Pack 顺序尝试；所有阶段都禁用或不可用/失败时，请求以 `compaction_failed` 错误结束。
@@ -136,7 +137,7 @@ magpie models
 
 ### 余额显示
 
-通过 Magpie 的原生 `auth.usage` 查询余额，显示为侧栏的“余额”窗口（`aside: true`）。图形化配置“能力”中的“余额获取方式”可选择以下三种方式，也支持全局设置和模板继承：
+通过 Magpie 的原生 `auth.usage` 查询余额，每个 API key 账号单独显示为侧栏的“余额”窗口（`aside: true`）；池账号汇总池内密钥。图形化配置“能力”中的“余额获取方式”可选择以下三种方式，也支持全局设置和模板继承：
 
 | `balance` | UI 选项 | 行为 |
 | --- | --- | --- |
@@ -150,15 +151,15 @@ magpie models
 
 **Sub2API style** 使用推理 API key 的 Bearer 认证，不需要网页 access/refresh token。仅查询首个 API 根地址下的 `usage`，保留部署路径前缀（例如 `https://site.example/proxy/v1` → `/proxy/v1/usage`），不探测站点根路径。`remaining` 可能是钱包余额、密钥剩余额度或订阅剩余额度；不会把 `usage` 中的已用金额当成余额。缺少有限数值、返回错误或 `isValid: false` 时视为查询失败；订阅的负数无限额度标记不会当成余额显示。
 
-余额查询使用配置中的**首个 `baseURL`**，分别查询规范化、去重后的全部 `key` / `apiKey` 并求和，不尝试备用地址，也不读取或修改推理的 fallback 队列。最多同时查询 4 个密钥，所有查询共享 8 秒超时。全部查询成功时显示“余额”；仅部分成功时显示“余额（部分）”及成功数/总数，不能视为完整总额；全部失败时返回安全错误且不提供余额窗口，不会将未知额度当作 0。它只用于显示，不影响供应商注册、推理或路由，也不会向界面暴露密钥等凭据。
+余额查询使用配置中的**首个 `baseURL`**，每个 key 账号单独查询；池账号分别查询池内规范化、去重后的密钥并求和，不尝试备用地址，也不读取或修改推理的 fallback 队列。最多同时查询 4 个密钥，所有查询共享 8 秒超时。池内全部查询成功时显示完整余额，部分成功时标记部分余额；全部失败时不提供余额窗口。它只用于显示，不影响推理或路由，也不会向界面暴露密钥等凭据。
 
-汇总按**不同密钥**计算，不代表不同账户：若多个密钥查询到同一个钱包，余额会重复累加；上游未提供可靠账户标识时无法自动识别这种情况。请确保池内密钥的额度可以相加，且使用相同单位。无限额度映射的大数也会按接口报告值参与汇总。
+池内余额按**不同密钥**计算，不代表不同钱包：若池中多个密钥查询到同一个钱包，余额会重复累加。请确保池内密钥额度可以相加且使用相同单位。
 
 ### 供应商签到：内置预设与自定义
 
 可在供应商、全局或模板中配置 `checkin`。配置后注册 Magpie 原生 `auth.checkin`，由宿主提供签到入口与调度；可运行 `magpie accounts checkin` 手动签到，自动签到须在 Magpie 设置中启用。本插件不额外创建定时任务，不在加载配置、模型发现或推理时执行签到。供应商设置 `"checkin": false` 可以关闭继承的签到能力。
 
-配置页可选择「预设」或「自定义」。Xingchi、OmniAI 和 apikey.casa 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；AgentRouter 预设将 GitHub 登录 Cookie 填在 `credential`，通过 GitHub OAuth 登录完成签到；Zenshi 预设填写 `zenshi_session` 网页 Cookie，先校验已连接账户及签到状态，最多提交一次并回读确认；随后开启最多 20 次免费点数宝箱机会，不购买额外机会。签到与每次宝箱提交均按北京时间自然日防重，未知结果不重发，标记保存在 `stateDir/checkin-attempts/`。纯 API Key 不支持 Zenshi 签到。也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框表单，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
+配置页可选择「预设」或「自定义」。签到凭据从各 API key 条目的 `cred` 字段读取，并随该 key 账号分别注册 Magpie 原生 `auth.checkin`。Xingchi、OmniAI 和 apikey.casa 预设将对应账号的 `cred` 作为网页 refresh token，首次签到时自动换取 access token；AgentRouter 支持 GitHub OAuth Cookie 和账号登录两种凭据，均由登录响应的 `checked_in` 标记确认签到；Zenshi 预设使用 `cred` 中的 `zenshi_session` 网页 Cookie，先校验已连接账户及签到状态，最多提交一次并回读确认；随后开启最多 20 次免费点数宝箱机会，不购买额外机会。纯 API Key 不支持 Zenshi 签到。自定义代码通过 `ctx.credential` 读取当前账号的 `cred`。升级时旧版 `checkin.credential` 会自动迁移到所有尚未配置 `cred` 的 API key 账号；旧版 `checkin.credentials` 单项会迁移到所有账号，多项须与账号数一致并按顺序对应。已配置的 key 对象 `cred` 优先保留。多项数量不匹配时停止启动并提示迁移错误。配置页检测到旧字段时会显示「迁移签到并保存」按钮，按账号绑定凭据、删除旧字段并立即保存；运行时自动迁移仍不改写原始 options。
 
 #### 内置预设：星驰（Xingchi）
 
@@ -168,12 +169,11 @@ magpie models
 "checkin": {
   "type": "preset",
   "preset": "xingchi",
-  "credential": "replace-with-web-refresh-token",
   "timeoutMs": 15000
 }
 ```
 
-- `credential` 必须填写网页 refresh token，**不是推理 API key**；预设不再使用独立的 `refreshToken` 字段，也不接受 access token 作为初始凭据。旧配置请将网页 refresh token 移到 `credential`，并移除独立的 `refreshToken` 字段。不迁移浏览器登录或验证码处理。
+- 对应 API key 对象中的 `cred` 必须填写网页 refresh token，**不是推理 API key**；预设不接受 access token 作为初始凭据。每个 key 账号使用自己的绑定凭据。不迁移浏览器登录或验证码处理。
 - 首次签到先用 `POST /api/v1/auth/refresh`（JSON `{ "refresh_token": "..." }`）获取 access/refresh token 对；收到明确的 HTTP 401 时刷新并重试原请求一次。每次签到最多刷新一次；403、网络异常和未知 POST 失败不会触发刷新或重放。refresh token 失效后仍需重新登录站点并手动更新。
 - 服务端轮换后的 access/refresh token 在继续签到前原子写入供应商 `stateDir/checkin/`，重载后复用；**不改写原配置**。该目录存放明文令牌，使用私有文件权限（Windows 依赖目录 ACL），请保护它。状态按供应商 ID、面板地址和原始配置凭据隔离；更换凭据会使用新状态。同一面板/供应商的并发调用通过文件锁串行处理。请勿在不同供应商或其他客户端复用单次轮换的 refresh token。
 - 持久化失败会停止执行，状态损坏不会退回旧 refresh token 重试。刷新请求若已被服务端处理但响应丢失，或进程在轮换后落盘前崩溃，仍可能需要重新登录；无法保证跨网络和服务端的原子性。
@@ -190,50 +190,60 @@ AgentRouter 在登录时发放每日奖励，没有独立的签到接口。预�
 "checkin": {
   "type": "preset",
   "preset": "agentrouter",
-  "credential": "user_session=...; logged_in=yes",
   "timeoutMs": 15000
 }
 ```
 
-- `credential` 是 GitHub 网站 Cookie（需包含 `user_session` 或 `__Host-user_session_same_site`），不是 AgentRouter 站点 Cookie、API Key 或站点访问令牌。此流程不匹配 GitHub 登录账号与当前 AgentRouter 账号；请自行确认 Cookie 对应账号。
+- 对应 API key 对象的 `cred` 是 GitHub 网站 Cookie（需包含 `user_session` 或 `__Host-user_session_same_site`），不是 AgentRouter 站点 Cookie、API Key 或站点访问令牌。此流程不匹配 GitHub 登录账号与当前 AgentRouter 账号；请自行确认 Cookie 对应账号。
 - 使用 `baseURL` 的 HTTPS 根站点（去除末尾 `/v1`）请求站点 OAuth 配置和 state，再将 GitHub Cookie 仅发送到 `github.com`。只接受预期站点的 OAuth 回调；`checked_in: true` 返回 claimed，`checked_in: false` 返回 done。
 - GitHub 登录态失效、需授权或二次验证时，需先在浏览器完成操作并更新 Cookie。流程不读取宿主已保存登录态，不转发站点 Cookie，不自动跟随重定向，也不会访问 `/api/user/checkin`（该路径不是签到接口）。
 
-#### 内置预设：apikey.casa
-@@
+账号凭据也可使用独立的 `agentrouter-account` 预设：
+
+```json
+"checkin": {
+  "type": "preset",
+  "preset": "agentrouter-account",
+  "timeoutMs": 15000
+}
+```
+
+- 对应 API key 对象的 `cred` 必须是 JSON 字符串，包含非空的 `username` 与 `secret`（站点登录口令），不是推理 API key。
+- 登录前读取 `/api/status`；若站点启用了 Turnstile，则不尝试绕过验证码，返回 ineligible。否则向同源 `/api/user/login?turnstile=` POST 用户名和口令字段，根据响应 `checked_in` 判断已发放或未新增奖励。
+- 账号凭据只发往配置的 HTTPS AgentRouter 站点，不跟随重定向、不保存登录返回的访问令牌、不输出服务端错误正文。秘密仍以明文写入配置；请按秘密管理并限制文件权限。
+- 站点登录成功会创建/更新网页登录会话。若凭据无效、账号被禁用或站点要求验证码，签到失败；不会回退到 GitHub OAuth。
+
 #### 内置预设：apikey.casa
 
-apikey.casa 使用网页登录后获取的网页 refresh token 作为独立签到凭据；它不是推理 API key：
+apikey.casa 使用每个 API key 对象绑定的网页 refresh token 作为签到凭据；它不是推理 API key：
 
 ```json
 "checkin": {
   "type": "preset",
   "preset": "apikey-casa",
-  "credential": "replace-with-apikey-casa-refresh-token",
   "timeoutMs": 15000
 }
 ```
 
 - 首次签到向同源 `POST /api/v1/auth/refresh` 发送 `{ "refresh_token": "..." }` 获取 access/refresh token；轮换的令牌对写入私有 `stateDir/checkin/`，不回写配置。收到明确 HTTP 401 时最多刷新并重试一次；不会因 403、网络异常或不明确的 POST 失败重放请求。
 - 查询 `GET /api/v1/redeem/checkin`，仅当站点显示尚未签到且有正奖励时发送 `POST /api/v1/redeem/checkin`。签到奖励作为 `credit`；站点未开启签到时返回 inactive。
-- 仅访问首个 `baseURL` 的同源面板，不携带推理认证、Cookie 或跟随重定向；不自动登录。refresh token 失效后需重新登录并更新 `credential`。
+- 仅访问首个 `baseURL` 的同源面板，不携带推理认证、Cookie 或跟随重定向；不自动登录。refresh token 失效后需重新登录并更新对应 API key 对象的 `cred`。
 
 #### 内置预设：OmniAI
 
-配置一个 OmniAI 供应商（首个 `baseURL` 指向同一 OmniAI 面板）后，refresh token 可直接作为 `credential`：
+配置一个 OmniAI 供应商（首个 `baseURL` 指向同一 OmniAI 面板）后，在对应 API key 对象的 `cred` 中填写 refresh token：
 
 ```json
 "checkin": {
   "type": "preset",
   "preset": "omniai",
-  "credential": "replace-with-omniai-refresh-token",
   "timeoutMs": 15000
 }
 ```
 
-- `credential` 必须是 OmniAI 网页的 refresh token，不是 access token 或推理 API key；此预设不使用独立的 `refreshToken` 配置字段，也不执行网页登录。
+- 每个 API key 对象的 `cred` 必须是 OmniAI 网页的 refresh token，不是 access token 或推理 API key；此预设不使用独立的 `refreshToken` 配置字段，也不执行网页登录。
 - 首次签到时向同源 `POST /api/v1/auth/refresh` 发送 `{ "refresh_token": "..." }` 获取 access/refresh token 对和 `expires_in`。access token 将在到期前 30 秒续期；明确的 HTTP 401 也会触发至多一次刷新和原请求重试。刷新接口须返回 `code: 0`、两个非空令牌及正数 `expires_in`。
-- 更新后的令牌对和 access 到期时间写入私有 `stateDir/checkin/`，落盘成功后才进行后续面板请求；后续签到复用未过期的 access token。不会回写配置中的原始 refresh token。请保护状态目录，令牌以明文保存在私有文件中；更换 `credential` 会切换到新的隔离状态。
+- 更新后的令牌对和 access 到期时间写入私有 `stateDir/checkin/`，落盘成功后才进行后续面板请求；后续签到复用未过期的 access token。不会回写配置中的原始 refresh token。请保护状态目录，令牌以明文保存在私有文件中；更换 API key 对象的 `cred` 会切换到新的隔离状态。
 - 查询 `GET /api/checkin/status`，仅当站点明确允许时才发送空 body 的 `POST /api/checkin`。成功金额作为 `credit`；HTTP 409 视为今日已签到。不会在签到 POST 遇到网络错误时重放；请求不携带推理认证、Cookie，不跟随重定向，也不输出上游响应正文。
 
 #### 自定义代码
@@ -246,14 +256,13 @@ apikey.casa 使用网页登录后获取的网页 refresh token 作为独立签�
 "checkin": {
   "type": "upload",
   "source": "export default async function(ctx) { return { outcome: 'inactive' }; }",
-  "credential": "replace-with-checkin-credential",
   "timeoutMs": 15000
 }
 ```
 
 ```js
 export default async function checkin(ctx) {
-  // 路径和认证必须按供应商实际接口修改；此例使用独立签到 credential。
+  // 路径和认证必须按供应商实际接口修改；ctx.credential 是当前 API key 对象绑定的 cred。
   const response = await ctx.fetch("/api/user/checkin", {
     method: "POST",
     headers: { authorization: `Bearer ${ctx.credential}` },
@@ -285,14 +294,14 @@ export default async function checkin(ctx) {
 | `id` / `protocol` | 当前配置供应商 ID 和 API 协议 |
 | `baseURL` / `baseURLs` | 首个 API 根地址（不带末尾斜杠）及规范化后的全部地址（带末尾斜杠） |
 | `key` / `keys` | 当前配置首个推理密钥及去重后的密钥池，不读取宿主保存的旧密钥 |
-| `credential` | 独立的 `checkin.credential` 字符串；自定义方式可选，省略为 `""`，不自动放入 `headers` 或请求 |
-| `refreshToken` | 独立的 `checkin.refreshToken` 字符串；省略为 `""`，自定义代码自行处理刷新，不读取预设的持久会话 |
+| `credential` | 当前 API key 对象绑定的 `cred` 字符串；省略为 `""`，不自动放入 `headers` 或请求 |
+| `refreshToken` | 可选的 `checkin.refreshToken` 字符串；省略为 `""`，自定义代码自行处理刷新，不读取预设的持久会话 |
 | `headers` | `Headers` 对象，包含固定请求头及首个 key 对应的认证；Anthropic 用 `x-api-key`，其他协议用 Bearer |
 | `provider` | Magpie 传入的供应商描述副本，手动直接调用钩子时可能为空 |
 | `signal` | 签到超时或结束时取消的 `AbortSignal` |
 | `fetch(input, init)` | 相对地址基于首个 API 根路径解析，`/` 开头基于站点根目录；也支持绝对 URL 和 `Request` |
 
-`ctx.fetch` **默认不携带任何认证**，需要时显式传 `headers: ctx.headers`，避免向其他站点意外泄露密钥。它合并调用方取消信号、遵循本供应商的 HTTP/1.1 与 TLS 选项、禁止跟随重定向；没有 fallback、自动重试或逐 key 执行。多 key 是否属于同一账户无法确定，遍历签到需由可信代码自行实现，避免对同一钱包重复操作。网站登录态与 API key 通常不同，独立 cookie/token 请由可信模块自行管理，勿提交到版本库。
+`ctx.fetch` **默认不携带任何认证**，需要时显式传 `headers: ctx.headers`，避免向其他站点意外泄露密钥。它合并调用方取消信号、遵循本供应商的 HTTP/1.1 与 TLS 选项、禁止跟随重定向；没有 fallback 或自动重试。每个 API key 账号的签到钩子只接收该账号绑定的 `cred`，不会扫描或串用其他账号凭据。网站登录态与 API key 通常不同，请通过 key 对象的 `cred` 单独配置，勿提交到版本库。
 
 返回 `{ outcome, credit?, streak?, message?, until? }`：
 

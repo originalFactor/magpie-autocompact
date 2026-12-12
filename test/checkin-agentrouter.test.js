@@ -7,8 +7,8 @@ import { createProviderCheckin } from "../lib/provider-checkin.js";
 import { providerSettings } from "../lib/provider-config.js";
 
 const cookie = "user_session=github-session; logged_in=yes";
-const base = { id: "agentrouter", baseURL: "https://agentrouter.org/v1", key: "inference-key", models: { test: {} },
-  checkin: { type: "preset", preset: "agentrouter", credential: cookie } };
+const base = { id: "agentrouter", baseURL: "https://agentrouter.org/v1", key: "inference-key", cred: cookie, models: { test: {} },
+  checkin: { type: "preset", preset: "agentrouter" } };
 const json = (data, headers = {}, status = 200) => Response.json({ success: true, data }, { status, headers });
 
 async function setup(t, respond) {
@@ -77,7 +77,7 @@ test("AgentRouter signs in through bounded GitHub OAuth and confirms the reward 
 });
 
 test("AgentRouter cookie and preset configuration fail closed", async (t) => {
-  assert.doesNotThrow(() => providerSettings({ ...base, checkin: { ...base.checkin, credentials: [cookie, cookie] } }, base.id));
+  assert.throws(() => providerSettings({ ...base, checkin: { ...base.checkin, credentials: [cookie, cookie] } }, base.id), /API key.*cred/);
   assert.doesNotThrow(() => providerSettings(base, base.id));
   const stateDir = await mkdtemp(join(tmpdir(), "magpie-agentrouter-invalid-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -85,7 +85,7 @@ test("AgentRouter cookie and preset configuration fail closed", async (t) => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => { calls++; throw new Error("unexpected network"); };
   t.after(() => { globalThis.fetch = original; });
-  const noCookie = createProviderCheckin({ ...base, stateDir, checkin: { ...base.checkin, credential: "session=site-cookie" } });
+  const noCookie = createProviderCheckin({ ...base, stateDir, cred: "session=site-cookie" });
   assert.equal((await noCookie()).outcome, "ineligible");
   assert.equal(calls, 0);
 });

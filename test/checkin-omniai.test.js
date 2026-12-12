@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
 
-const base = { id: "omniai-checkin", baseURL: "https://sub.example/v1", key: "inference-secret", models: { test: {} },
+const base = { id: "omniai-checkin", baseURL: "https://sub.example/v1", key: "inference-secret", cred: "initial-refresh-token", models: { test: {} },
   headers: { cookie: "inference-cookie", "x-api-key": "inference-api-key", "user-agent": "configured-agent" },
-  checkin: { type: "preset", preset: "omniai", credential: "initial-refresh-token" } };
+  checkin: { type: "preset", preset: "omniai" } };
 const envelope = (data, status = 200, extra = {}) => Response.json({ code: 0, data, ...extra }, { status });
 const checked = () => ({ enabled: true, checked_in: true, next_reset_at: "2027-01-01T00:00:00Z", streak: 4 });
 

@@ -7,8 +7,9 @@ import { pathToFileURL } from "node:url";
 import plugin, { Provider02 } from "../autocompact.provider.js";
 import { providerSettings } from "../lib/provider-config.js";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
+import { configurations } from "../lib/provider-plugin.js";
 
-const base = { id: "checkin", baseURL: "https://checkin.example/v1", key: "configured-key", models: { test: {} } };
+const base = { id: "checkin", baseURL: "https://checkin.example/v1", key: "configured-key", cred: "configured-cred", models: { test: {} } };
 const client = { client: { auth: { set: async () => {} } } };
 const code = (source, timeoutMs) => ({ type: "code", source, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
 
@@ -54,46 +55,67 @@ test("configuration rejects malformed checkin before registration without execut
 
 test("presets and independent credentials validate without executing code", async () => {
   for (const checkin of [{ type: "preset" }, { type: "preset", preset: "unknown", credential: "panel-jwt" },
-    { type: "preset", preset: "xingchi" }, { type: "preset", preset: "xingchi", credential: " " },
+    { type: "preset", preset: "xingchi", credential: " " },
     { ...code("return {};"), refreshToken: 1 }, { type: "preset", preset: "xingchi", credential: "" },
-    { type: "preset", preset: "xingchi", refreshToken: "panel-refresh" },
     { ...code("return {};"), credential: {} }, { ...code("return {};"), credential: null },
     { ...code("return {};"), credentials: [] }, { ...code("return {};"), credentials: ["valid", " "] },
     { ...code("return {};"), credentials: "not-an-array" }])
     assert.throws(() => providerSettings({ ...base, checkin }, base.id), /checkin/);
-  for (const checkin of [{ type: "preset", preset: "xingchi", credential: "panel-refresh" },
-    { type: "preset", preset: "omniai", credentials: ["panel-refresh", "second-refresh"] },
-    { type: "preset", preset: "zenshi", credential: "zenshi_session=0123456789abcdef" },
-    { type: "preset", preset: "omniai", credentials: ["panel-refresh", "second-refresh"] },
-    { type: "preset", preset: "apikey-casa", credential: "casa-refresh" },
-    { ...code("return {};"), credentials: ["first", "second"] }, { ...code("return {};"), credential: "" },
-    { type: "module", source: "./unused.mjs", credential: "panel-jwt" }])
+  for (const checkin of [{ type: "preset", preset: "xingchi" }, { type: "preset", preset: "omniai" },
+    { type: "preset", preset: "zenshi" }, { type: "preset", preset: "apikey-casa" },
+    { type: "preset", preset: "agentrouter-account" }, { ...code("return {};") },
+    { type: "module", source: "./unused.mjs" }])
     assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));
-  const hooks = await plugin(client, { providers: { checkin: { ...base, checkin: { type: "preset", preset: "xingchi", credential: "panel-jwt" } } } });
+  assert.throws(() => providerSettings({ ...base, cred: undefined, checkin: { type: "preset", preset: "xingchi" } }, base.id), /API key.*cred/);
+  const hooks = await plugin(client, { providers: { checkin: { ...base, key: { key: "configured-key", cred: "configured-cred" }, checkin: { type: "preset", preset: "xingchi" } } } });
   assert.equal(typeof hooks.auth.checkin, "function");
 });
 
-test("multiple check-in credentials run sequentially and aggregate safe outcomes", async () => {
-  const checkin = { ...code(`
-    if (ctx.credential !== ctx.credentials[ctx.credential === "first-secret" ? 0 : 1]) throw new Error("wrong order");
-    return { outcome: ctx.credential === "first-secret" ? "claimed" : "done", message: ctx.credential, credit: 2 };
-  `), credentials: ["first-secret", "second-secret"] };
-  const result = await createProviderCheckin({ ...base, checkin })();
-  assert.equal(result.outcome, "claimed");
-  assert.equal(result.credit, 4);
-  assert.doesNotMatch(result.message, /first-secret|second-secret/);
-  assert.match(result.message, /1: \[REDACTED\].*2: \[REDACTED\]/);
+
+test("legacy check-in credentials migrate to matching API key accounts", async () => {
+  const options = { providers: { checkin: { ...base, key: [
+    { id: "first", key: "key-one" },
+    { id: "second", key: "key-two" },
+  ], checkin: { ...code('return { outcome: "done", credit: ctx.credential === "legacy-one" ? 1 : 2 };'),
+    credentials: ["legacy-one", "legacy-two"] } } } };
+  const accounts = configurations(options);
+  assert.deepEqual(accounts.map(({ cred, checkin }) => [cred, Object.hasOwn(checkin, "credential"), Object.hasOwn(checkin, "credentials")]), [
+    ["legacy-one", false, false], ["legacy-two", false, false],
+  ]);
+  const first = await plugin(client, options), second = await Provider02(client, options);
+  assert.deepEqual(await first.auth.checkin(), { outcome: "done", credit: 1 });
+  assert.deepEqual(await second.auth.checkin(), { outcome: "done", credit: 2 });
+  assert.deepEqual(options.providers.checkin.checkin.credentials, ["legacy-one", "legacy-two"], "migration does not mutate caller config");
+  const shared = configurations({ providers: { checkin: { ...base, key: ["key-a", "key-b"],
+    checkin: { ...code("return { outcome: \\\"done\\\" };"), credential: "legacy-shared" } } } });
+  assert.deepEqual(shared.map(({ cred }) => cred), ["legacy-shared", "legacy-shared"]);
+  const precedence = configurations({ providers: { checkin: { ...base, key: [
+    { key: "key-one", cred: "new-cred" }, { key: "key-two" },
+  ], checkin: { type: "code", source: "return { outcome: \\\"done\\\" };", credentials: ["old-one", "old-two"] } } } });
+  assert.deepEqual(precedence.map(({ cred }) => cred), ["new-cred", "old-two"]);
+  assert.throws(() => configurations({ providers: { checkin: { ...base,
+    checkin: { ...code("return { outcome: \\\"done\\\" };"), credentials: ["one", "two"] } } } }), /数量必须为 1 或与 API key/);
+});
+ test("each API key account gets an independent check-in with its bound cred", async () => {
+  const options = { providers: { checkin: { ...base, key: [
+    { id: "first", key: "key-one", cred: "cred-one" },
+    { id: "second", key: "key-two", cred: "cred-two" },
+  ], checkin: code('return { outcome: "done", credit: ctx.credential === "cred-one" ? 1 : 2, message: ctx.id };') } } };
+  const first = await plugin(client, options), second = await Provider02(client, options);
+  assert.deepEqual(await first.auth.checkin(), { outcome: "done", credit: 1, message: "checkin" });
+  assert.deepEqual(await second.auth.checkin(), { outcome: "done", credit: 2, message: "checkin-second" });
 });
 
 test("credential reaches custom code independently and is redacted including Bearer form", async () => {
-  const result = await createProviderCheckin({ ...base, checkin: { ...code(`
+  const result = await createProviderCheckin({ ...base, cred: " Bearer secret-panel-jwt ", checkin: {
+    ...code(`
     if (ctx.key !== "configured-key" || ctx.credential !== " Bearer secret-panel-jwt " || ctx.refreshToken !== "secret-refresh") throw new Error("wrong credential");
     return { outcome: "done", message: ctx.credential + " secret-panel-jwt " + ctx.refreshToken };
-  `), credential: " Bearer secret-panel-jwt ", refreshToken: "secret-refresh" } })();
+  `), refreshToken: "secret-refresh" } })();
   assert.equal(result.outcome, "done");
   assert.doesNotMatch(result.message, /secret-panel-jwt|secret-refresh/);
-  const options = { global: { checkin: { ...code('return { outcome: "done", message: ctx.id + ":" + ctx.credential.length };'), credential: "aaa" } },
-    providers: { a: { ...base, id: "a" }, b: { ...base, id: "b", checkin: { credential: "bb" } } } };
+  const options = { global: { checkin: code('return { outcome: "done", message: ctx.id + ":" + ctx.credential.length };') },
+    providers: { a: { ...base, id: "a", key: { key: "configured-key", cred: "aaa" } }, b: { ...base, id: "b", key: { key: "configured-key", cred: "bb" } } } };
   const a = await plugin(client, options), b = await Provider02(client, options);
   assert.equal((await a.auth.checkin()).message, "a:3");
   assert.equal((await b.auth.checkin()).message, "b:2");
@@ -115,7 +137,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
     return Response.json({ credit: 2.5 });
   });
   const hooks = await plugin(client, { providers: { checkin: { ...base, baseURL: [base.baseURL, "https://backup.example/v1"],
-    key: [" configured-key ", "another-key", "configured-key"], http1Only: true, rejectUnauthorized: false,
+    key: { keys: [" configured-key ", "another-key", "configured-key"] }, http1Only: true, rejectUnauthorized: false,
     headers: { "x-extra": "custom-header", "x-api-key": "stale-key" }, checkin: code(`
       if (ctx.id !== "checkin" || ctx.key !== "configured-key" || ctx.keys.join(",") !== "configured-key,another-key") throw new Error("bad credentials");
       if (ctx.baseURL !== "https://checkin.example/v1" || ctx.baseURLs.length !== 2 || ctx.protocol !== "responses") throw new Error("bad base");
@@ -168,7 +190,7 @@ test("uploaded ES modules execute lazily with builtin and absolute imports and r
     assert.equal(init.redirect, "error");
     return Response.json({ credit: 2.5 });
   });
-  const checkin = { type: "upload", credential: "panel-secret", refreshToken: "refresh-secret", source: `
+  const checkin = { type: "upload", refreshToken: "refresh-secret", source: `
     import { basename } from "node:path";
     import { label } from ${JSON.stringify(pathToFileURL(dependency).href)};
     globalThis.__checkinUploadLoads++;
@@ -184,7 +206,7 @@ test("uploaded ES modules execute lazily with builtin and absolute imports and r
   const settings = providerSettings({ ...base, checkin }, base.id);
   assert.equal(settings.config.checkin.source, checkin.source);
   assert.equal(settings.transportOptions.providers.checkin.checkin, undefined);
-  const hooks = await plugin(client, { providers: { checkin: { ...base, checkin } } });
+  const hooks = await plugin(client, { providers: { checkin: { ...base, key: { key: "configured-key", cred: "panel-secret" }, checkin } } });
   assert.equal(globalThis.__checkinUploadLoads, 0);
   assert.equal(requests, 0);
   const provider = { name: "Host provider" };
@@ -204,9 +226,9 @@ test("uploaded module syntax, exports, imports and execution errors fail lazily 
     'throw new Error("configured-key private-top-level"); export default async () => ({});',
     'export default async (ctx) => { throw new Error(ctx.key + ctx.credential + ctx.refreshToken + " private-body"); };',
   ]) {
-    const checkin = { type: "upload", source, credential: "panel-secret", refreshToken: "refresh-secret" };
+    const checkin = { type: "upload", source, refreshToken: "refresh-secret" };
     assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));
-    const hooks = await plugin(client, { providers: { checkin: { ...base, checkin } } });
+    const hooks = await plugin(client, { providers: { checkin: { ...base, key: { key: "configured-key", cred: "panel-secret" }, checkin } } });
     assert.equal(typeof hooks.auth.checkin, "function");
     for (let i = 0; i < 2; i++) {
       const result = await hooks.auth.checkin();
@@ -228,8 +250,8 @@ test("uploaded modules collapse concurrent calls and isolate cached module state
     }
   ` };
   const options = { global: { checkin: script }, providers: {
-    a: { ...base, id: "a", checkin: { credential: "a-secret" } },
-    b: { ...base, id: "b", key: "b-key", checkin: { credential: "b-secret" } },
+    a: { ...base, id: "a", key: { key: "configured-key", cred: "a-secret" } },
+    b: { ...base, id: "b", key: { key: "b-key", cred: "b-secret" } },
   } };
   const a = await plugin(client, options), b = await Provider02(client, options);
   const first = a.auth.checkin(), overlapping = a.auth.checkin(), other = b.auth.checkin();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
 import plugin, { Provider02, clearFaviconCache } from "../autocompact.provider.js";
-import { apiBase, providerSettings, accountHeaders } from "../lib/provider-config.js";
+import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.js";
 import { configurations } from "../lib/provider-plugin.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,29 +21,23 @@ before(() => {
   };
 });
 
-test("key pools select model-specific credentials and default models use every pool", async (t) => {
-  const { createUpstreamFallback } = await import("../lib/upstream-fallback.js");
-  const config = { id: "p", baseURL: inputs.baseURL, keyPools: { fast: ["fast-key"], deep: ["deep-key"] },
-    models: { quick: { keyPools: "fast" }, think: { keyPools: ["deep"] }, shared: {} } };
-  const router = createUpstreamFallback(config, "p"), seen = [];
-  const mock = async (_url, init) => { seen.push(init.headers.get("authorization")); return Response.json({ ok: true }); };
-  await router.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "quick" }) }, mock);
-  assert.deepEqual(seen, ["Bearer fast-key"]);
-  seen.length = 0;
-  await router.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "shared" }) }, async (_url, init) => {
-    seen.push(init.headers.get("authorization"));
-    if (seen.length === 1) return new Response(null, { status: 503 });
-    return Response.json({ ok: true });
-  });
-  assert.deepEqual(new Set(seen), new Set(["Bearer fast-key", "Bearer deep-key"]));
-  assert.throws(() => providerSettings({ ...config, models: { bad: { keyPools: "missing" } } }, "p"), /密钥池/);
+ test("API key entries expand to independent accounts and keep each pool together", () => {
+  const accounts = providerAccounts({ id: "p", key: ["single-key", { key: "bound-key", cred: "credentials" },
+    { id: "keypool1", name: "KeyPool 1", keys: ["pool-a", { key: "pool-b", cred: "pool-credentials" }] }] }, "p");
+  assert.deepEqual(accounts.map(({ id, config }) => [id, config.name, config.key]), [
+    ["p", "p (key-1)", "single-key"], ["p-key-2", "p (key-2)", "bound-key"], ["p-keypool1", "KeyPool 1", ["pool-a", "pool-b"]],
+  ]);
+  assert.deepEqual(accounts[1].config.credentialBindings, [{ key: "bound-key", cred: "credentials" }]);
+  assert.deepEqual(accounts[2].config.credentialBindings, [{ key: "pool-a" }, { key: "pool-b", cred: "pool-credentials" }]);
+  assert.throws(() => providerSettings({ id: "p", baseURL: inputs.baseURL, key: "key", keyPools: { old: ["key"] } }, "p"), /keyPools 已移除/);
+  assert.throws(() => providerSettings({ id: "p", baseURL: inputs.baseURL, key: "key", models: { old: { keyPools: "pool" } } }, "p"), /models.keyPools 已移除/);
 });
 
 test("global and ordered templates merge before provider overrides", () => {
   const options = { global: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
     templates: { base: { maxMessages: 20, summary: { maxInputChars: 500 } }, strict: { maxMessages: 30, summary: { enabled: false } } },
-    providers: { test: { templates: ["base", "strict"], maxMessages: 40, summary: { maxTokens: 200 } } } };
-  assert.deepEqual(configurations(options), [{ id: "test", maxMessages: 40,
+    providers: { test: { templates: ["base", "strict"], maxMessages: 40, summary: { maxTokens: 200 }, key: "configured-key" } } };
+  assert.deepEqual(configurations(options).map(({ id, maxMessages, summary }) => ({ id, maxMessages, summary })), [{ id: "test", maxMessages: 40,
     summary: { enabled: false, maxTokens: 200, maxInputChars: 500 } }]);
   assert.throws(() => configurations({ templates: [], providers: {} }), /templates/);
   assert.throws(() => configurations({ templates: { bad: [] }, providers: {} }), /模板/);
@@ -323,6 +317,22 @@ test("multiple explicit providers register independent native hooks and configur
   assert.equal((await b.auth.loader(async () => null)).baseURL, "https://second.example/v1");
 });
 
+test("each API key entry registers as a separate Magpie account", async () => {
+  const { Provider02, Provider03 } = await import("../autocompact.provider.js");
+  const saved = [], input = { client: { auth: { set: async (value) => saved.push(value) } } };
+  const options = { providers: { main: { baseURL: inputs.baseURL, models: ["test"], key: ["first-key", { key: "second-key", cred: "second-credential" },
+    { id: "pool1", name: "Pool One", keys: ["pool-a", { key: "pool-b", cred: "pool-credential" }] }] } } };
+  const hooks = await Promise.all([plugin.server(input, options), Provider02(input, options), Provider03(input, options)]);
+  assert.deepEqual(hooks.map(({ auth }) => auth.provider), ["main", "main-key-2", "main-pool1"]);
+  const cfg = {};
+  for (const hook of hooks) await hook.config(cfg);
+  assert.deepEqual(saved.map(({ path, body }) => [path.id, body.key]), [
+    ["main", "first-key"], ["main-key-2", "second-key"], ["main-pool1", "pool-a"],
+  ]);
+  assert.deepEqual(Object.keys(cfg.provider), ["main", "main-key-2", "main-pool1"]);
+  assert.equal(cfg.provider["main-pool1"].name, "Pool One");
+});
+
 test("invalid multi-provider configuration is rejected before credential writes", async () => {
   const { Provider02 } = await import("../autocompact.provider.js");
   const good = { baseURL: "https://example.com/v1", models: ["test"], maxTurns: 3, key: "key" };
@@ -374,6 +384,40 @@ test("omitted models are discovered at startup with configured key and headers, 
   assert.equal(calls, 1);
 });
 
+
+test("each key account discovers its own models and manual models filter by key ID", async (t) => {
+  const { Provider02 } = await import("../autocompact.provider.js");
+  const original = globalThis.fetch, requests = [];
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    if (init.credentials === "omit") return new Response(null, { status: 404 });
+    requests.push([String(url), init.headers.get("authorization")]);
+    const key = init.headers.get("authorization");
+    if (String(url).endsWith("/models")) return Response.json({ data: [{ id: key.includes("alpha") ? "model-a" : "model-b" }] });
+    throw new Error(`Unexpected request ${url}`);
+  };
+  const options = { providers: { service: { baseURL: inputs.baseURL, key: [
+    { id: "alpha", name: "Alpha", key: "alpha-key" }, { id: "beta", name: "Beta", key: "beta-key" },
+  ] } } };
+  const hooks = [await plugin(client, options), await Provider02(client, options)];
+  const configs = [{}, {}];
+  await hooks[0].config(configs[0]); await hooks[1].config(configs[1]);
+  assert.deepEqual(Object.keys(configs[0].provider.service.models), ["model-a"]);
+  assert.deepEqual(Object.keys(configs[1].provider["service-beta"].models), ["model-b"]);
+  assert.deepEqual(requests.map(([, key]) => key), ["Bearer alpha-key", "Bearer beta-key"]);
+
+  const manual = { providers: { service: { baseURL: inputs.baseURL, key: [
+    { id: "alpha", key: "alpha-key" }, { id: "beta", key: "beta-key" },
+  ], models: { shared: {}, onlyAlpha: { keys: ["alpha"] }, onlyBeta: { keys: "beta" } } } } };
+  const manualHooks = [await plugin(client, manual), await Provider02(client, manual)];
+  for (const [index, hook] of manualHooks.entries()) {
+    const cfg = {}; await hook.config(cfg);
+    const accountId = index ? "service-beta" : "service";
+    assert.deepEqual(Object.keys(cfg.provider[accountId].models), index ? ["shared", "onlyBeta"] : ["shared", "onlyAlpha"]);
+    assert.deepEqual(Object.keys(await hook.provider.models({ models: cfg.provider[accountId].models })), index ? ["shared", "onlyBeta"] : ["shared", "onlyAlpha"]);
+  }
+});
+
 test("model discovery retries failures with configured credentials and ignores stored account keys", async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -408,7 +452,7 @@ test("failed startup discovery preserves registration and explicit empty models 
 
 
 test("optional controls default to passthrough, responses and enabled pack; invalid booleans are rejected", async () => {
-  const base = { baseURL: inputs.baseURL, models: ["test"], mode: "pack", maxTurns: 2, keepTurns: 1 };
+  const base = { baseURL: inputs.baseURL, key: "configured-key", models: ["test"], mode: "pack", maxTurns: 2, keepTurns: 1 };
   const result = providerSettings(base, "test"), policy = result.transportOptions.providers.test;
   assert.equal(result.protocol, "responses"); assert.equal(policy.enablePack, true);
   assert.equal(policy.maxMessages, undefined); assert.equal(policy.stateful.maxRequests, undefined);

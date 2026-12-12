@@ -8,24 +8,24 @@ import { providerBaseURLs, providerCredentials, providerSettings } from "../lib/
 import { createUpstreamFallback } from "../lib/upstream-fallback.js";
 import { createSessionTransport } from "../lib/session-transport.js";
 
-const config = { baseURL: ["https://a.example/v1", "https://b.example/api"], key: ["key-one", "key-two"], models: { test: {} } };
+const config = { baseURL: ["https://a.example/v1", "https://b.example/api"], key: { id: "pool", name: "Test pool", keys: ["key-one", "key-two"] }, models: { test: {} } };
 const client = { client: { auth: { set: async () => {} } } };
 const pair = (url, init) => `${new URL(url).host[0]}:${init.headers.get("authorization")?.replace("Bearer ", "") ?? init.headers.get("x-api-key")}`;
 
 test("list configuration validates every entry, normalizes duplicates and preserves scalar compatibility", async () => {
   assert.deepEqual(providerBaseURLs({ baseURL: ["https://a.example/v1/", " https://a.example/v1 "] }), ["https://a.example/v1/"]);
-  assert.deepEqual(providerCredentials({ apiKey: [" key-one ", "key-one", "key-two"] }, "test"), ["key-one", "key-two"]);
-  assert.deepEqual(providerCredentials({ key: "key-one", apiKey: ["key-one"] }, "test"), ["key-one"]);
+  assert.deepEqual(providerCredentials({ apiKey: { id: "pool", keys: [" key-one ", "key-one", "key-two"] } }, "test"), ["key-one", "key-two"]);
+  assert.deepEqual(providerCredentials({ key: "key-one", apiKey: "key-one" }, "test"), ["key-one"]);
   assert.equal(providerSettings(config, "test").baseURL, "https://a.example/v1");
   for (const value of [[], [""], [null], ["ok", 1], {}, null, "  "]) {
     await assert.rejects(plugin.server(client, { providers: { test: { ...config, key: value } } }));
     await assert.rejects(plugin.server(client, { providers: { test: { ...config, baseURL: value } } }));
   }
   await assert.rejects(plugin.server(client, { providers: { test: { ...config, baseURL: [config.baseURL[0], "https://user:secret@b.example/v1"] } } }));
-  await assert.rejects(plugin.server(client, { providers: { test: { ...config, apiKey: ["key-two", "key-one"] } } }), /不一致/);
+  await assert.rejects(plugin.server(client, { providers: { test: { ...config, apiKey: "different" } } }), /不一致/);
   assert.equal(createUpstreamFallback({ ...config, key: "single", baseURL: config.baseURL[0] }, "test").identityScope, undefined);
   assert.notEqual(createUpstreamFallback(config, "test").identityScope,
-    createUpstreamFallback({ ...config, key: ["key-one", "different"] }, "test").identityScope);
+    createUpstreamFallback({ ...config, key: { id: "pool", keys: ["key-one", "different"] } }, "test").identityScope);
 });
 
 test("URLs exhaust before keys; failures move to tail and successful candidates remain first", async () => {
@@ -214,7 +214,7 @@ test("session chains survive failover but are isolated when the credential pool 
   const second = await send(loader, first.id);
   assert.equal(second.status, 200); assert.equal((await second.json()).id, "response-2");
   assert.deepEqual(calls, ["a:key-one", "a:key-one", "b:key-one", "a:key-two", "b:key-two"]);
-  const changed = await plugin.server(client, { providers: { test: { ...options.providers.test, key: ["key-one", "key-two", "key-three"] } } });
+  const changed = await plugin.server(client, { providers: { test: { ...options.providers.test, key: { id: "pool", keys: ["key-one", "key-two", "key-three"] } } } });
   const isolated = await send(await changed.auth.loader(), first.id);
   assert.equal(isolated.status, 409);
   assert.equal((await isolated.json()).error.code, "unknown_response_chain");
@@ -286,7 +286,7 @@ test("affinity context is scope-bound and concurrent requests never exchange bin
     return new Response(null, { status: pair(url, init).endsWith(index ? "key-two" : "key-one") ? 200 : 403 });
   }, context)));
   assert.notEqual(contexts[0].binding.key, contexts[1].binding.key);
-  const changed = createUpstreamFallback({ ...config, key: ["key-one", "key-two", "key-three"] }, "test"), calls = [];
+  const changed = createUpstreamFallback({ ...config, key: { id: "pool", keys: ["key-one", "key-two", "key-three"] } }, "test"), calls = [];
   await changed.fetch("https://a.example/v1/responses", {}, async (url, init) => {
     calls.push(pair(url, init)); return new Response(null);
   }, contexts[1]);
@@ -386,7 +386,7 @@ test("concurrent sessions bind their own successful key and pool changes invalid
   await Promise.all(["A", "B"].map((id) => f.turn({ session_id: id, metadata: { label: id } })));
   assert.equal(f.calls.find((c) => c.body.metadata.label === "A").pair.split(":")[1], "key-one");
   assert.equal(f.calls.find((c) => c.body.metadata.label === "B").pair.split(":")[1], "key-two");
-  await f.restart({ ...config, key: ["key-one", "key-two", "replacement"] });
+  await f.restart({ ...config, key: { id: "pool", keys: ["key-one", "key-two", "replacement"] } });
   f.calls.length = 0; await f.turn({ session_id: "B" });
   assert.equal(f.calls[0].pair, "a:key-one");
 });

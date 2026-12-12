@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
 
-const config = { id: "xingchi", baseURL: "https://panel.example/v1", key: "inference-secret", models: { test: {} },
+const config = { id: "xingchi", baseURL: "https://panel.example/v1", key: "inference-secret", cred: "panel-refresh", models: { test: {} },
   headers: { cookie: "inference-cookie", "x-api-key": "stale-key", "user-agent": "custom-ua" },
-  http1Only: true, rejectUnauthorized: false, checkin: { type: "preset", preset: "xingchi", credential: "panel-refresh" } };
+  http1Only: true, rejectUnauthorized: false, checkin: { type: "preset", preset: "xingchi" } };
 const envelope = (data, status = 200, extra = {}) => Response.json({ code: 0, data, ...extra }, { status });
 const wheel = (tickets = 0, boxes = 0, extra = {}) => envelope({ enabled: true, available_tickets: tickets, available_blind_boxes: boxes, ...extra });
 const done = () => envelope({ enabled: true, claimed_today: true, total_count: 5, next_claim_at: "2027-01-01T00:00:00Z" });

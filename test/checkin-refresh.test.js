@@ -12,9 +12,10 @@ const wheel = () => envelope({ enabled: false });
 
 async function setup(t, checkin = {}, responder) {
   const stateDir = await mkdtemp(join(tmpdir(), "magpie-checkin-refresh-"));
-  const config = { id: "refresh-test", baseURL: "https://panel.example/deploy/v1", key: "inference-key", stateDir,
+  const { credential = "seed-refresh", ...checkinOptions } = checkin;
+  const config = { id: "refresh-test", baseURL: "https://panel.example/deploy/v1", key: "inference-key", cred: credential, stateDir,
     headers: { cookie: "inference-cookie", "x-api-key": "inference-key", "user-agent": "test-ua" },
-    checkin: { type: "preset", preset: "xingchi", credential: "seed-refresh", ...checkin } };
+    checkin: { type: "preset", preset: "xingchi", ...checkinOptions } };
   const requests = [], original = globalThis.fetch;
   globalThis.fetch = async (req, init) => {
     assert.equal(new URL(req.url).origin, "https://panel.example");
@@ -51,7 +52,7 @@ test("credential refresh token obtains access without Authorization and persists
   assert.equal((await run()).outcome, "done");
   assert.deepEqual(requests.map((r) => r.path), ["auth/refresh", "user/checkin", "lottery"]);
   assert.deepEqual(JSON.parse(requests[0].body), { refresh_token: "seed-refresh" });
-  assert.equal(config.checkin.credential, "seed-refresh", "config stays unchanged");
+  assert.equal(config.cred, "seed-refresh", "account credential stays unchanged");
   assert.equal(config.checkin.refreshToken, undefined);
   const [path] = await records(stateDir);
   const record = JSON.parse(await readFile(path, "utf8"));
@@ -65,7 +66,7 @@ test("preset uses trimmed credential and ignores the legacy independent refreshT
   const { run, requests, config } = await setup(t, { credential: "  credential-refresh  ", refreshToken: "ignored-legacy-refresh" });
   assert.equal((await run()).outcome, "done");
   assert.deepEqual(JSON.parse(requests[0].body), { refresh_token: "credential-refresh" });
-  assert.equal(config.checkin.credential, "  credential-refresh  ");
+  assert.equal(config.cred, "  credential-refresh  ");
   assert.equal(config.checkin.refreshToken, "ignored-legacy-refresh", "legacy draft stays unchanged but is never used by the preset");
 });
 
@@ -142,9 +143,9 @@ test("concurrent independently created hooks share rotation lock and saved crede
 test("changed configured seeds or provider IDs never reuse another saved account session", async (t) => {
   const { run, config, requests } = await setup(t);
   await run();
-  await createProviderCheckin({ ...config, checkin: { ...config.checkin, credential: "another-refresh" } })();
+  await createProviderCheckin({ ...config, cred: "another-refresh" })();
   await createProviderCheckin({ ...config, id: "another-provider" })();
-  assert.equal((await createProviderCheckin({ ...config, checkin: { ...config.checkin, credential: "new-account-refresh" } })()).outcome, "done");
+  assert.equal((await createProviderCheckin({ ...config, cred: "new-account-refresh" })()).outcome, "done");
   assert.equal(requests.at(-1).token, "Bearer new-access", "changed refresh seed gets its own session");
   assert.deepEqual(requests.filter((r) => r.path === "auth/refresh").map((r) => JSON.parse(r.body).refresh_token),
     ["seed-refresh", "another-refresh", "seed-refresh", "new-account-refresh"]);

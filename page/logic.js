@@ -70,6 +70,32 @@
     return null;
   }
 
+  function accountKeyError(value) {
+    if (typeof value === "string") return value.trim() ? null : "密钥不能为空";
+    if (!isObj(value)) return "必须是密钥字符串、密钥对象或密钥池对象";
+    if (Object.hasOwn(value, "keys")) {
+      if (!Array.isArray(value.keys) || !value.keys.length) return "keys 必须是非空数组";
+      for (const [index, entry] of value.keys.entries()) {
+        const bad = typeof entry === "string" ? (!entry.trim() ? "密钥不能为空" : null)
+            : !isObj(entry) || typeof entry.key !== "string" || !entry.key.trim() ? "必须是密钥字符串或包含 key 的对象"
+            : entry.cred !== undefined && typeof entry.cred !== "string" ? "cred 必须是字符串"
+              : entry.balance_key !== undefined && (typeof entry.balance_key !== "string" || !entry.balance_key.trim()) ? "balance_key 必须是非空字符串" : null;
+        if (bad) return `keys[${index}] ${bad}`;
+      }
+      if (value.id !== undefined && (typeof value.id !== "string" || !ID_RE.test(value.id))) return "id 必须是有效账号 ID";
+      if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) return "name 必须是非空字符串";
+      if (value.cred !== undefined && typeof value.cred !== "string") return "cred 必须是字符串";
+      if (value.balance_key !== undefined && (typeof value.balance_key !== "string" || !value.balance_key.trim())) return "balance_key 必须是非空字符串";
+      return null;
+    }
+    if (typeof value.key !== "string" || !value.key.trim()) return "key 必须是非空字符串";
+    if (value.id !== undefined && (typeof value.id !== "string" || !ID_RE.test(value.id))) return "id 必须是有效 key ID";
+    if (value.name !== undefined && (typeof value.name !== "string" || !value.name.trim())) return "name 必须是非空字符串";
+    if (value.cred !== undefined && typeof value.cred !== "string") return "cred 必须是字符串";
+    if (value.balance_key !== undefined && (typeof value.balance_key !== "string" || !value.balance_key.trim())) return "balance_key 必须是非空字符串";
+    return null;
+  }
+
   // 签到只做结构校验，不编译、执行代码或导入模块。合并前的图层允许省略继承字段。
   function checkinProblems(checkin, partial = false) {
     const errors = [];
@@ -77,13 +103,13 @@
     if (checkin === undefined || checkin === false) return errors;
     if (!isObj(checkin)) { add("checkin", "必须是 false 或签到配置对象"); return errors; }
     if ((!partial || checkin.type !== undefined) && !["preset", "module", "code", "upload"].includes(checkin.type)) add("checkin.type", "必须是 preset、module、code 或 upload");
-    for (const field of ["credential", "refreshToken"]) if (checkin[field] !== undefined && typeof checkin[field] !== "string") add(`checkin.${field}`, "必须是字符串");
+    if (checkin.credential !== undefined && typeof checkin.credential !== "string") add("checkin.credential", "旧版签到凭据必须是字符串");
     if (checkin.credentials !== undefined && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
-      || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "必须是非空字符串数组");
+      || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "旧版签到凭据必须是非空字符串数组");
+    if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") add("checkin.refreshToken", "必须是字符串");
     if (checkin.type === "preset") {
-      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "apikey-casa", "agentrouter", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、apikey-casa、agentrouter 或 zenshi");
-      if (!partial && !errors.some((e) => e.field === "checkin.credential" || e.field === "checkin.credentials")
-        && (!checkin.credential?.trim() && !checkin.credentials?.length)) add("checkin.credential", "内置预设需要在 credential 或 credentials 填写凭据");
+      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、apikey-casa、agentrouter、agentrouter-account 或 zenshi");
+      // Preset credentials are bound to each API key via its cred field.
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");
       else if (checkin.type === "module" && typeof checkin.source === "string"
@@ -98,7 +124,7 @@
     if (mode === "") return undefined;
     if (mode === "disabled") return false;
     if (!["preset", "custom", "module", "code", "upload"].includes(mode)) throw new Error("未知签到方式");
-    const previous = isObj(checkin) ? clone(checkin) : {};
+    const { credential: _credential, credentials: _credentials, ...previous } = isObj(checkin) ? clone(checkin) : {};
     if (mode === "preset") return { ...previous, type: "preset", preset: previous.preset ?? "xingchi" };
     const type = mode === "custom" ? (["code", "upload"].includes(previous.type) ? previous.type : "code") : mode;
     return { ...previous, type, source: previous.type === "module" && type !== "module" ? "" : previous.source ?? "" };
@@ -110,8 +136,9 @@
     const nonNeg = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
     if (model.id !== undefined && (typeof model.id !== "string" || !model.id.trim())) out.push("id 必须是非空字符串");
     if (model.name !== undefined && (typeof model.name !== "string" || !model.name.trim())) out.push("name 必须是非空字符串");
-    const pools = model.keyPools ?? model.keyPool;
-    if (pools !== undefined && !(typeof pools === "string" && pools.trim()) && !(Array.isArray(pools) && pools.length && pools.every((v) => typeof v === "string" && v.trim()))) out.push("keyPools 必须是池名称或非空字符串数组");
+    if (model.keys !== undefined && !(typeof model.keys === "string" && ID_RE.test(model.keys))
+      && !(Array.isArray(model.keys) && model.keys.length && model.keys.every((value) => typeof value === "string" && ID_RE.test(value)))) out.push("keys 必须是 key ID 或非空 key ID 数组");
+    if (Object.hasOwn(model, "keyPools") || Object.hasOwn(model, "keyPool")) out.push("模型级 keyPools 已移除，请在供应商 key 中配置账号池");
     for (const k of ["tool_call", "reasoning", "temperature", "attachment"]) if (model[k] !== undefined && typeof model[k] !== "boolean") out.push(`${k} 必须是布尔值`);
     if (model.limit !== undefined) {
       if (!isObj(model.limit)) out.push("limit 必须是对象");
@@ -279,10 +306,17 @@
       if (bad) add("baseURL", bad);
       else for (const url of asList(cfg.baseURL)) { const message = checkBase(url); if (message) { add("baseURL", `${url}：${message}`); break; } }
     }
-    for (const field of ["key", "apiKey"]) if (cfg[field] !== undefined) { const bad = stringListError(cfg[field]); if (bad) add(field, bad); }
-    if (cfg.keyPools !== undefined && (!isObj(cfg.keyPools) || !Object.keys(cfg.keyPools).length || Object.entries(cfg.keyPools).some(([name, value]) => !name.trim() || stringListError(value)))) add("keyPools", "必须是池名称到非空密钥字符串数组的对象");
-    if (cfg.key !== undefined && cfg.apiKey !== undefined
-      && JSON.stringify(asList(cfg.key).map((v) => String(v).trim())) !== JSON.stringify(asList(cfg.apiKey).map((v) => String(v).trim()))) add("key", "key 与 apiKey 不一致");
+    for (const field of ["key", "apiKey"]) if (cfg[field] !== undefined) {
+      const entries = Array.isArray(cfg[field]) ? cfg[field] : [cfg[field]];
+      if (!entries.length) add(field, "至少需要一个账号");
+      else for (const [index, value] of entries.entries()) { const bad = accountKeyError(value); if (bad) { add(field, `${index + 1}：${bad}`); break; } }
+    }
+    if (cfg.balance_key !== undefined) {
+      const bad = stringListError(cfg.balance_key);
+      if (bad) add("balance_key", bad);
+    }
+    if (cfg.key !== undefined && cfg.apiKey !== undefined && JSON.stringify(cfg.key) !== JSON.stringify(cfg.apiKey)) add("key", "key 与 apiKey 不一致");
+    if (cfg.keyPools !== undefined) add("keyPools", "已移除，请将池配置迁移到 key 对象的 keys");
     if (cfg.models !== undefined) {
       const m = cfg.models;
       if (Array.isArray(m)) {
@@ -306,6 +340,62 @@
     const { templates: _t, ...own } = config;
     return mergeConfig(merged, own);
   };
+
+  const hasLegacyCheckinCredentials = (options) => {
+    const hasLegacy = (layer) => isObj(layer?.checkin)
+      && (Object.hasOwn(layer.checkin, "credential") || Object.hasOwn(layer.checkin, "credentials"));
+    return hasLegacy(options.global)
+      || Object.values(isObj(options.templates) ? options.templates : {}).some(hasLegacy)
+      || Object.values(isObj(options.providers) ? options.providers : {}).some(hasLegacy);
+  };
+
+  function migrateLegacyCheckinCredentials(options) {
+    const migrated = clone(options);
+    const providers = isObj(migrated.providers) ? migrated.providers : {};
+    let accounts = 0;
+    for (const [id, provider] of Object.entries(providers)) {
+      if (!isObj(provider)) continue;
+      const effective = mergedFor(migrated, provider);
+      const checkin = effective.checkin;
+      if (!isObj(checkin) || (!Object.hasOwn(checkin, "credential") && !Object.hasOwn(checkin, "credentials"))) continue;
+      const legacy = Object.hasOwn(checkin, "credentials");
+      const credentials = legacy
+        ? Array.isArray(checkin.credentials) ? checkin.credentials.map((value) => typeof value === "string" ? value.trim() : value) : null
+        : typeof checkin.credential === "string" ? [checkin.credential] : null;
+      if (!Array.isArray(credentials) || !credentials.length
+        || credentials.some((value) => typeof value !== "string" || (legacy && !value.trim()))) {
+        throw new Error(`${id}.checkin.credential(s) 无法迁移：请提供有效的签到凭据`);
+      }
+      const source = effective.key ?? effective.apiKey;
+      const entries = Array.isArray(source) ? source : source === undefined ? [] : [source];
+      if (!entries.length) throw new Error(`${id}.checkin.credential(s) 无法迁移：请先配置 API key`);
+      const needsMigration = entries.some((entry) => typeof entry === "string" || !isObj(entry) || entry.cred === undefined);
+      if (needsMigration && credentials.length > 1 && credentials.length !== entries.length) {
+        throw new Error(`${id}.checkin.credentials 数量必须为 1 或与 API key 账号数量一致，才能迁移`);
+      }
+      const mapped = entries.map((entry, index) => {
+        const cred = credentials.length === 1 ? credentials[0] : credentials[index];
+        if (typeof entry === "string") return { key: entry, cred };
+        if (!isObj(entry)) return entry;
+        return entry.cred === undefined ? { ...entry, cred } : entry;
+      });
+      const key = Array.isArray(source) ? mapped : mapped[0];
+      provider.key = clone(key);
+      if (effective.apiKey !== undefined) provider.apiKey = clone(key);
+      accounts += entries.length;
+    }
+    if (!accounts) throw new Error("没有找到可迁移的供应商账号");
+
+    const stripLegacy = (layer) => {
+      if (!isObj(layer?.checkin)) return;
+      delete layer.checkin.credential;
+      delete layer.checkin.credentials;
+    };
+    stripLegacy(migrated.global);
+    for (const layer of Object.values(isObj(migrated.templates) ? migrated.templates : {})) stripLegacy(layer);
+    for (const layer of Object.values(providers)) stripLegacy(layer);
+    return { options: migrated, accounts };
+  }
 
   // 返回 [{ scope, field, message }]；scope 为 global、template:<名称> 或 provider:<ID>。
   function validateAll(options) {
@@ -344,13 +434,21 @@
       const scope = `provider:${id}`, cfg = merged[id];
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
-      if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
-      if (cfg.key === undefined && cfg.apiKey === undefined && cfg.keyPools === undefined) add(scope, "key", "请填写密钥或密钥池");
-      const pools = new Set(Object.keys(isObj(cfg.keyPools) ? cfg.keyPools : {}));
-      if (isObj(cfg.models) && pools.size) for (const [alias, model] of Object.entries(cfg.models)) {
-        const selection = model?.keyPools ?? model?.keyPool;
-        if (selection !== undefined && asList(selection).some((name) => typeof name !== "string" || !pools.has(name))) add(scope, "models", `${alias}：keyPools 引用了未定义的密钥池`);
+      if (cfg.checkin?.type === "preset" && cfg.enabled !== false) {
+        const entries = cfg.key ?? cfg.apiKey;
+        const accounts = Array.isArray(entries) ? entries : [entries];
+        const legacy = Array.isArray(cfg.checkin.credentials) ? cfg.checkin.credentials
+          : typeof cfg.checkin.credential === "string" ? [cfg.checkin.credential] : [];
+        const legacyMatches = legacy.length === 1 || legacy.length === accounts.length;
+        if (accounts.some((entry, index) => {
+          const bound = isObj(entry) && typeof entry.cred === "string" && entry.cred.trim();
+          const migrated = legacyMatches && typeof legacy[legacy.length === 1 ? 0 : index] === "string"
+            && legacy[legacy.length === 1 ? 0 : index].trim();
+          return !bound && !migrated;
+        })) add(scope, "key", "内置签到预设需要为每个 API key 账号配置非空 cred");
       }
+      if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
+      if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
       const protocol = cfg.protocol ?? "responses";
       if (PROTOCOLS.includes(protocol)) {
         if (cfg.enableAlphaSearch === true && protocol !== "responses") add(scope, "enableAlphaSearch", "仅支持 responses 上游");
@@ -368,5 +466,5 @@
   }
 
   globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
-    checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
+    hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
 })();

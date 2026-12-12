@@ -25,6 +25,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, protocol: "chat", models: ["m"], maxMessages: 40, enablePack: false }),
     wrap({ ...base, protocol: "anthropic", enableSearch: true }),
     wrap({ ...base, baseURL: ["https://a.test/v1", "https://b.test/v1"], key: ["k1", "k2"] }),
+    wrap({ ...base, key: ["k1", { key: "k2", cred: "cred2" }, { id: "pool1", name: "Pool 1", keys: ["k3", { key: "k4", cred: "cred4" }] }] }),
     wrap({ ...base, models: { coder: { id: "x", limit: { context: 1000, output: 100 } } } }),
     wrap({ ...base, summary: { timeoutMs: 100, maxTokens: 0, model: "m" } }),
     wrap({ ...base, contextWindowPrompt: "窗口 {n}" }),
@@ -53,6 +54,8 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, models: [""] }),
     wrap({ ...base, key: [] }),
     wrap({ ...base, key: "k", apiKey: "other" }),
+    wrap({ ...base, key: "k", keyPools: { old: ["legacy"] } }),
+    wrap({ ...base, models: { coder: { keyPools: "old" } } }),
     wrap({ ...base, summary: { provider: "ghost" } }),
     wrap({ ...base, summary: { timeoutMs: 5 } }),
     wrap({ ...base, summary: { maxTokens: -2 } }),
@@ -67,6 +70,21 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   }
 });
 
+ test("balance_key 在页面和服务端校验中接受字符串列表并拒绝空值", async () => {
+  for (const balance_key of ["balance", ["balance-a", "balance-b"]]) {
+    const options = wrap({ ...base, balance_key });
+    assert.deepEqual(L.validateAll(options), []);
+    assert.equal(await serverAccepts(options), true);
+  }
+  for (const balance_key of ["", "  ", 1, {}, []]) {
+    const options = wrap({ ...base, balance_key });
+    assert.ok(L.validateAll(options).some((error) => error.field === "balance_key"));
+    assert.equal(await serverAccepts(options), false);
+  }
+  const invalidBinding = wrap({ ...base, key: { key: "api", balance_key: " " } });
+  assert.ok(L.validateAll(invalidBinding).some((error) => error.field === "key"));
+  assert.equal(await serverAccepts(invalidBinding), false);
+});
 test("余额样式在供应商、全局与模板中的页面校验和服务端一致", async () => {
   const placements = [
     (balance) => wrap({ ...base, balance }),
@@ -101,17 +119,14 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "code", source: "const response = await ctx.fetch(\"checkin\", { headers: ctx.headers }); return { outcome: \"done\" };" },
     { type: "code", source: "return { outcome: \"inactive\" };", timeoutMs: 100 },
     { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
-    { type: "module", source: "./checkin.mjs", credential: "" },
-    { type: "code", source: "return {};", credential: "custom-panel-jwt", preset: "ignored" },
-    { type: "preset", preset: "xingchi", credential: "panel-refresh-token" },
-    { type: "preset", preset: "omniai", credential: "web-refresh-token" },
-    { type: "preset", preset: "apikey-casa", credential: "casa-refresh-token" },
-    { type: "preset", preset: "agentrouter", credential: "user_session=test; logged_in=yes" },
-    { type: "preset", preset: "xingchi", credential: " panel-refresh-token ", timeoutMs: 100 },
-    { type: "preset", preset: "xingchi", credentials: ["first-refresh-token", "second-refresh-token"] },
-    { type: "code", source: "return {};", credentials: ["first-jwt", "second-jwt"] },
+    { type: "preset", preset: "xingchi" },
+    { type: "preset", preset: "omniai" },
+    { type: "preset", preset: "apikey-casa" },
+    { type: "preset", preset: "agentrouter" },
+    { type: "preset", preset: "agentrouter-account" },
+    { type: "preset", preset: "xingchi", timeoutMs: 100 },
     ...["module", "code"].flatMap((type) => ["", "custom-refresh"].map((refreshToken) => ({ type, source: "return {};", refreshToken }))),
-    ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", credential: "panel-jwt", source })),
+    ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", source })),
   ];
   const invalid = [null, true, 0, 1, "./checkin.mjs", [], {}, { timeoutMs: 15000 },
     { source: "./checkin.mjs" }, { type: "module" }, { type: "code" },
@@ -136,6 +151,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
   ];
   for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]]) for (const checkin of values) {
     const options = place(checkin);
+    if (expected && checkin?.type === "preset") options.providers.main.key = { key: "k", cred: "preset-cred" };
     assert.equal(L.validateAll(options).length === 0, expected, JSON.stringify(options));
     assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
   }
@@ -180,7 +196,7 @@ test("签到按全局、模板顺序与供应商递归合并，并对合并后�
 });
 
 test("签到模式切换共用 source，保留凭据和超时，关闭与重置遵循替换/删除约定", () => {
-  const original = { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 23000, credential: "panel-jwt", refreshToken: "refresh-token" };
+  const original = { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 23000, refreshToken: "refresh-token" };
   const code = L.checkinForMode(original, "code");
   assert.deepEqual(code, { ...original, type: "code" });
   assert.notEqual(code, original);
@@ -193,7 +209,7 @@ test("签到模式切换共用 source，保留凭据和超时，关闭与重置�
   assert.deepEqual(L.checkinForMode(undefined, "preset"), { type: "preset", preset: "xingchi" });
   assert.deepEqual(L.checkinForMode(false, "code"), { type: "code", source: "" });
   assert.deepEqual(L.checkinForMode(undefined, "custom"), { type: "code", source: "" });
-  assert.deepEqual(L.checkinForMode({ type: "module", source: "./old.mjs", credential: "token" }, "custom"), { type: "code", source: "", credential: "token" });
+  assert.deepEqual(L.checkinForMode({ type: "module", source: "./old.mjs", credential: "token" }, "custom"), { type: "code", source: "" });
   assert.equal(L.checkinForMode(code, "disabled"), false);
   assert.equal(L.checkinForMode(code, ""), undefined);
   const options = wrap({ ...base, checkin: L.checkinForMode(code, "disabled") }, { global: { checkin: original } });
@@ -203,65 +219,38 @@ test("签到模式切换共用 source，保留凭据和超时，关闭与重置�
   assert.equal(Object.hasOwn(options.providers.main, "checkin"), false);
 });
 
-test("预设签到允许分层补全，合并后检查预设、凭据和依赖 type 的 source", async () => {
-  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-jwt", timeoutMs: 20000 } };
-  const options = wrap({ ...base, templates: ["preset", "token"], checkin: { timeoutMs: 100 } }, {
-    global: { checkin: { type: "module", source: "./local.mjs" } },
-    templates: { preset: { checkin: { type: "preset", preset: "xingchi" } }, token: { checkin: { credential: "template-jwt" } } },
+test("预设签到策略可分层继承，但凭据必须绑定在每个 API key 账号", async () => {
+  const options = wrap({ ...base, key: { key: "api-key", cred: "account-cred" }, templates: ["checkin"] }, {
+    global: { checkin: { type: "preset", preset: "xingchi" } },
+    templates: { checkin: { checkin: { timeoutMs: 20000 } } },
   });
   assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, configurations(options)[0].checkin);
-  assert.equal(L.mergedFor(options, options.providers.main).checkin.credential, "template-jwt");
-  for (const [config, expected] of [
-    [options, true],
-    [wrap({ ...base, checkin: { credential: "provider-jwt" } }, { global }), true],
-    [wrap({ ...base, checkin: { source: null } }, { global }), true],
-    [wrap({ ...base, checkin: { type: "code", source: "return {};", credential: "" } }, { global }), true],
-    [wrap({ ...base, checkin: { credential: "" } }, { global }), false],
-    [wrap({ ...base, checkin: { type: "preset", credential: "provider-jwt" } }), false],
-    [wrap({ ...base, checkin: { type: "preset", preset: "xingchi" } }), false],
-    [wrap({ ...base, checkin: { preset: "other" } }, { global }), false],
-    [wrap({ ...base, checkin: { type: "module", source: "node:fs" } }, { global }), false],
-    [wrap({ ...base, checkin: false }, { global }), true],
+  assert.equal(L.validateAll(options).length, 0);
+  assert.equal(await serverAccepts(options), true);
+  for (const config of [
+    wrap({ ...base, checkin: { type: "preset", preset: "xingchi" } }),
+    wrap({ ...base, key: [{ key: "one", cred: "bound-one" }, { key: "two" }], checkin: { type: "preset", preset: "xingchi" } }),
   ]) {
-    assert.equal(L.validateAll(config).length === 0, expected, JSON.stringify(config));
-    assert.equal(await serverAccepts(config), expected, JSON.stringify(config));
+    assert.notEqual(L.validateAll(config).length, 0);
+    assert.equal(await serverAccepts(config), false);
   }
-  assert.deepEqual(L.validateLayer({ checkin: { type: "preset" } }, { partialCheckin: true }), []);
-  assert.deepEqual(L.validateLayer({ checkin: { preset: "xingchi", credential: "layer-jwt" } }, { partialCheckin: true }), []);
-  assert.deepEqual(L.validateLayer({ checkin: { type: "preset" } }).map((e) => e.field).sort(), ["checkin.credential", "checkin.preset"]);
+  const legacy = wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "old-config-credential" } });
+  assert.equal(L.validateAll(legacy).length, 0);
+  assert.equal(await serverAccepts(legacy), true);
+  assert.deepEqual(L.validateLayer({ checkin: { type: "preset", preset: "xingchi" } }, { partialCheckin: true }), []);
+  assert.deepEqual(L.validateLayer({ checkin: { type: "preset", credential: "old" } }, { partialCheckin: true }), []);
 });
 
-test("预设从 credential 继承 refresh token，独立 refreshToken 不再满足凭据要求", async () => {
-  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-refresh" } };
-  const options = wrap({ ...base, templates: ["first", "second"], checkin: { timeoutMs: 100 } }, {
-    global,
-    templates: { first: { checkin: { credential: "first-refresh" } }, second: { checkin: { credential: "second-refresh" } } },
-  });
-  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, {
-    type: "preset", preset: "xingchi", credential: "second-refresh", timeoutMs: 100,
-  });
-  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, configurations(options)[0].checkin);
-  assert.equal(global.checkin.credential, "global-refresh", "合并不改写原始刷新令牌");
-  const cases = [
-    [options, true],
-    [wrap({ ...base, checkin: { credential: "provider-refresh" } }, { global }), true],
-    [wrap({ ...base, checkin: { credential: "" } }, { global }), false],
-    [wrap({ ...base, checkin: { type: "preset", preset: "xingchi", refreshToken: "legacy-refresh" } }), false],
-    [wrap({ ...base, checkin: { refreshToken: "unused-legacy-refresh" } }, { global }), true],
-    [wrap({ ...base, checkin: { refreshToken: "" } }, { global: { checkin: { type: "module", source: "./custom.mjs", refreshToken: "global-refresh" } } }), true],
-    [wrap({ ...base, checkin: false }, { global }), true],
-  ];
-  for (const [config, expected] of cases) {
-    assert.equal(L.validateAll(config).length === 0, expected, JSON.stringify(config));
-    assert.equal(await serverAccepts(config), expected, JSON.stringify(config));
-  }
-  for (const checkin of [{ credential: "refresh-only" }, { type: "preset", credential: "" }, { type: "preset", refreshToken: "" }]) {
-    assert.deepEqual(L.validateLayer({ checkin }, { partialCheckin: true }), [], "图层不提前要求凭据，允许从其他图层补全");
-  }
-  for (const type of [undefined, "preset", "module", "code"]) {
-    assert.deepEqual(L.validateLayer({ checkin: { type, refreshToken: null } }, { partialCheckin: true }).map((e) => e.field), ["checkin.refreshToken"]);
-  }
-  assert.ok(L.validateAll(cases[2][0]).some((e) => e.scope === "provider:main" && e.field === "checkin.credential"));
+test("旧版 checkin 凭据仍通过配置校验以便升级迁移", async () => {
+  const single = wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "old-refresh" } });
+  assert.equal(L.validateAll(single).length, 0);
+  assert.equal(await serverAccepts(single), true);
+  const multiple = wrap({ ...base, key: ["key-one", "key-two"], checkin: {
+    type: "preset", preset: "xingchi", credentials: ["refresh-one", "refresh-two"],
+  } });
+  assert.equal(L.validateAll(multiple).length, 0);
+  assert.equal(await serverAccepts(multiple), true);
+  assert.ok(L.validateLayer({ checkin: { type: "code", credentials: ["valid", " "] } }).some((error) => error.field === "checkin.credentials"));
 });
 
 test("浏览器签到校验不编译、执行用户代码或导入本地模块", () => {
@@ -270,14 +259,18 @@ test("浏览器签到校验不编译、执行用户代码或导入本地模块",
     importModuleDynamically() { throw new Error("不能导入模块"); },
   });
   for (const checkin of [
-    { type: "module", source: "./does-not-exist.mjs", credential: "panel-jwt" },
-    { type: "preset", preset: "xingchi", credential: "panel-jwt", source: "globalThis.executed = true;" },
+    { type: "module", source: "./does-not-exist.mjs" },
+    { type: "preset", preset: "xingchi", source: "globalThis.executed = true;" },
     { type: "upload", source: "globalThis.executed = true; export default async function(ctx) {}" },
     { type: "code", source: "globalThis.executed = true; throw new Error('must not run');" },
     { type: "code", source: "return await (" },
     { type: "code", source: "export default async function(ctx) {}" },
     { type: "code", source: "async (ctx) => { return {}; }" },
-  ]) assert.equal(sandbox.AutocompactLogic.validateAll(wrap({ ...base, checkin })).length, 0, "浏览器只检查非空文本，不做 JS 语法分析");
+  ]) {
+    const provider = { ...base, checkin };
+    if (checkin.type === "preset") provider.key = { key: "k", cred: "preset-cred" };
+    assert.equal(sandbox.AutocompactLogic.validateAll(wrap(provider)).length, 0, "浏览器只检查非空文本，不做 JS 语法分析");
+  }
   assert.equal(sandbox.executed, undefined);
 });
 
@@ -295,7 +288,7 @@ async function loadPage(options) {
     get textContent() { return this.text + this.children.map((node) => node.textContent).join(""); }
     fire(name, value) { if (value !== undefined) this.value = value; return this.events[name]?.({ target: this, currentTarget: this }); }
   }
-  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert"].map((id) => [id, new Element("div")]));
+  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate"].map((id) => [id, new Element("div")]));
   let saved;
   const sandbox = { URL, Node: Element, AutocompactLogic: L, setTimeout, clearTimeout,
     addEventListener() {}, window: { scrollTo() {} },
@@ -320,7 +313,7 @@ test("全局和模板显示完整公共配置并正确呈现继承值", async ()
     templates: { t: { maxMessages: 40 } },
   }));
   const checkFields = () => {
-    for (const label of ["Base URL", "密钥", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+    for (const label of ["Base URL", "API key / 账号池", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现在完整表单中`);
     }
   };
@@ -407,65 +400,46 @@ test("无效余额配置保持可见并阻止保存", async () => {
   assert.match(page.roots.status.textContent, /openai、sub2api、none 或布尔值/);
 });
 
-test("签到 UI 切换预设/自定义保留 source、凭据、刷新令牌和超时，关闭恢复草稿，重置恢复继承", async () => {
-  const inherited = { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 25000, credential: "global-jwt", refreshToken: "global-refresh" };
-  const page = await loadPage(wrap({ ...base }, { global: { checkin: inherited } }));
-  assert.equal(page.byLabel("模块代码（source）").value, inherited.source);
-  assert.ok(page.byLabel("签到方式").children.find((el) => el.value === "" && el.selected));
-  assert.deepEqual(page.byLabel("签到方式").children.map((el) => el.value), ["", "disabled", "preset", "custom"]);
-  assert.match(page.roots.main.textContent, /不是沙箱/);
-  assert.match(page.roots.main.textContent, /不会自动添加认证/);
-  assert.match(page.roots.main.textContent, /ctx.credential/);
-  assert.match(page.roots.main.textContent, /ctx.refreshToken/);
-  assert.match(page.roots.main.textContent, /未配置时为空字符串/);
-  assert.match(page.roots.main.textContent, /自定义签到不会自动刷新/);
-  for (const [label, value] of [["签到凭据（credential）", inherited.credential], ["刷新令牌（refreshToken）", inherited.refreshToken]]) {
-    const input = page.byLabel(label);
-    assert.equal(input.attrs.type, "password");
-    assert.equal(input.attrs.autocomplete, "off");
-    assert.equal(input.value, value);
-    assert.equal(page.roots.main.textContent.includes(value), false, "继承令牌不出现在提示文本中");
-  }
-  page.byLabel("签到方式").fire("change", "custom");
-  page.byLabel("自定义方式").fire("change", "code");
-  const body = "return { outcome: \"done\", message: \"<img src=x>\" };";
-  page.byLabel("异步函数体（source）").fire("input", body);
-  page.byLabel("签到凭据（credential）").fire("input", "latest-jwt");
-  page.byLabel("刷新令牌（refreshToken）").fire("input", "latest-refresh");
-  page.field("签到超时（ms）").children.find((el) => el.tag === "input").fire("input", "1234");
-  page.byLabel("自定义方式").fire("change", "upload");
-  assert.equal(page.byLabel("模块代码（source）").value, body, "不丢失未重新渲染的最新输入");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, "latest-refresh");
-  page.byLabel("自定义方式").fire("change", "code");
-  page.byLabel("签到方式").fire("change", "preset");
-  assert.equal(page.byLabel("异步函数体（source）"), undefined);
-  assert.equal(page.byLabel("签到凭据（credential）").value, "latest-jwt");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "xingchi" && el.selected));
-  assert.match(page.roots.main.textContent, /签到\+抽奖\+盲盒/);
-  assert.match(page.roots.main.textContent, /credential 直接填写网页 refresh token/);
-  assert.match(page.roots.main.textContent, /私有签到状态，不回写原始配置/);
-  assert.match(page.roots.main.textContent, /refresh token 失效需手动更新/);
-  assert.match(page.roots.main.textContent, /不是 API key/);
-  assert.doesNotMatch(page.roots.main.textContent, /不刷新凭据|不会自动登录或刷新/);
-  page.byLabel("签到方式").fire("change", "disabled");
-  assert.equal(page.byLabel("签到凭据（credential）"), undefined);
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  page.byLabel("签到方式").fire("change", "custom");
-  assert.equal(page.byLabel("异步函数体（source）").value, body, "恢复上次的自定义 code 子模式");
-  assert.equal(page.byLabel("签到凭据（credential）").value, "latest-jwt");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, "latest-refresh");
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, { type: "code", source: body, timeoutMs: 1234, credential: "latest-jwt", refreshToken: "latest-refresh", preset: "xingchi" });
-  assert.equal(page.all().some((el) => el.tag === "img"), false, "源码只显示为文本");
-  page.field("签到方式").children[0].children.find((el) => el.tag === "button").fire("click");
-  assert.equal(page.byLabel("模块代码（source）").value, inherited.source);
-  assert.equal(page.byLabel("签到凭据（credential）").value, inherited.credential);
-  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, inherited.refreshToken);
-  assert.equal(Object.hasOwn(page.json().providers.main, "checkin"), false);
+ test("旧版签到凭据迁移按钮会绑定各账号凭据并自动保存", async () => {
+  const page = await loadPage(wrap({ ...base, key: ["key-one", "key-two"], checkin: {
+    type: "preset", preset: "xingchi", credentials: ["refresh-one", "refresh-two"],
+  } }));
+  assert.equal(page.roots.migrate.hidden, false);
+  await page.roots.migrate.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [
+    { key: "key-one", cred: "refresh-one" }, { key: "key-two", cred: "refresh-two" },
+  ]);
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "xingchi" });
+  assert.equal(Object.hasOwn(page.saved().providers.main.checkin, "credentials"), false);
+  assert.equal(page.roots.migrate.hidden, true);
+  assert.match(page.roots.status.textContent, /已保存/);
 });
 
-test("上传签到模块只读文件文本，保存代码并对源码转义高亮", async () => {
+test("签到凭据数量不匹配时迁移按钮不保存配置", async () => {
+  const page = await loadPage(wrap({ ...base, key: ["key-one", "key-two"], checkin: {
+    type: "preset", preset: "xingchi", credentials: ["only-one", "too-many", "extra"],
+  } }));
+  await page.roots.migrate.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.match(page.roots.status.textContent, /数量必须为 1 或与 API key 账号数量一致/);
+});
+
+test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭据字段", async () => {
+  const page = await loadPage(wrap({ ...base, key: { key: "api-key", cred: "account-refresh" }, checkin: { type: "preset", preset: "xingchi" } }));
+  assert.equal(page.byLabel("签到凭据（credential）"), undefined);
+  assert.match(page.roots.main.textContent, /每个 API key 配置的 cred 字段读取/);
+  assert.match(page.roots.main.textContent, /每个 API key 账号会分别注册并执行签到/);
+  assert.match(page.byLabel("API key / 账号池").value, /account-refresh/);
+  assert.match(page.roots.main.textContent, /Xingchi/);
+  page.byLabel("签到方式").fire("change", "custom");
+  page.byLabel("自定义方式").fire("change", "code");
+  page.byLabel("异步函数体（source）").fire("input", 'return { outcome: "done" };');
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "code", preset: "xingchi", source: 'return { outcome: "done" };' });
+  assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
+ test("上传签到模块只读文件文本，保存代码并对源码转义高亮", async () => {
   const page = await loadPage(wrap({ ...base }));
   page.byLabel("签到方式").fire("change", "custom");
   const source = "// <img src=x>\nexport default async function(ctx) { return { outcome: 'done' }; }";
@@ -480,128 +454,6 @@ test("上传签到模块只读文件文本，保存代码并对源码转义高�
   assert.equal(page.all().some((el) => el.tag === "img"), false, "签到源码不创建 HTML 节点");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.checkin, { type: "upload", source });
-});
-
-test("新建 Xingchi 预设在 credential 填写 refresh token，重置清除旧草稿", async () => {
-  const page = await loadPage(wrap({ ...base }));
-  page.byLabel("签到方式").fire("change", "preset");
-  assert.equal(page.byLabel("本地模块路径（source）"), undefined);
-  assert.equal(page.byLabel("自定义方式"), undefined);
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  assert.match(page.field("签到凭据（credential）").textContent, /Xingchi 网页 refresh token，必填/);
-  await page.roots.save.fire("click");
-  assert.equal(page.saved(), undefined);
-  page.byLabel("签到凭据（credential）").fire("input", " \t ");
-  await page.roots.save.fire("click");
-  assert.equal(page.saved(), undefined);
-  page.byLabel("签到凭据（credential）").fire("input", "new-refresh-token");
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "xingchi", credential: "new-refresh-token" });
-  page.byLabel("签到方式").fire("change", "disabled");
-  page.field("签到方式").children[0].children.find((el) => el.tag === "button").fire("click");
-  page.byLabel("签到方式").fire("change", "preset");
-  assert.equal(page.byLabel("签到凭据（credential）").value, "", "整项重置不恢复已清除的旧凭据草稿");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-});
-
-test("OmniAI 预设使用 credential 作为 refresh token 并隐藏独立刷新令牌字段", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "omniai", credential: "web-refresh-token" } }));
-  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "omniai" && el.selected));
-  assert.equal(page.byLabel("签到凭据（credential）").value, "web-refresh-token");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  assert.match(page.roots.main.textContent, /OmniAI 网页 refresh token，必填/);
-  assert.match(page.roots.main.textContent, /过期续期由预设自动处理/);
-  page.byLabel("签到凭据（credential）").fire("input", "updated-refresh-token");
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "omniai", credential: "updated-refresh-token" });
-  assert.deepEqual(L.validateAll(page.saved()), []);
-});
-
-test("apikey.casa 预设在配置页使用网页 refresh token 凭据", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "apikey-casa", credential: "casa-refresh-token" } }));
-  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "apikey-casa" && el.selected));
-  assert.equal(page.byLabel("签到凭据（credential）").value, "casa-refresh-token");
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  assert.match(page.roots.main.textContent, /apikey\.casa 网页 refresh token，必填/);
-  assert.match(page.roots.main.textContent, /明确 401 时刷新并重试一次/);
-  page.byLabel("签到凭据（credential）").fire("input", "updated-casa-refresh-token");
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "apikey-casa", credential: "updated-casa-refresh-token" });
-  assert.deepEqual(L.validateAll(page.saved()), []);
-});
-
-test("Zenshi 预设显示网页 Cookie 说明并保存有效配置", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "zenshi", credential: "zenshi_session=0123456789abcdef" } }));
-  const selector = page.byLabel("签到预设");
-  assert.ok(selector.children.find((option) => option.value === "zenshi" && option.selected));
-  assert.match(page.field("签到凭据（credential）").textContent, /Zenshi 网页 Cookie/);
-  assert.match(page.roots.main.textContent, /北京时间日界限的本地防重标记/);
-  assert.match(page.roots.main.textContent, /最多开启 20 次免费宝箱机会/);
-  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
-  assert.deepEqual(L.validateAll(page.json()), []);
-});
-
-test("AgentRouter 预设显示 GitHub Cookie 说明并支持多个 Cookie，无 userId 字段", async () => {
-  const first = "user_session=first; logged_in=yes", second = "user_session=second; logged_in=yes";
-  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "agentrouter", credential: first } }));
-  const selector = page.byLabel("签到预设");
-  assert.ok(selector.children.find((option) => option.value === "agentrouter" && option.selected));
-  assert.match(page.roots.main.textContent, /没有独立签到接口/);
-  assert.match(page.roots.main.textContent, /不校验 GitHub 账号与当前 AgentRouter 账号/);
-  assert.match(page.field("签到凭据（credential）").textContent, /GitHub 登录 Cookie/);
-  assert.equal(page.byLabel("本站用户 ID"), undefined);
-  const form = page.field("签到凭据（credential）").children.find((child) => child.className === "list");
-  form.children.at(-1).fire("click");
-  page.byLabel("签到凭据（credential） 2").fire("input", second);
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "agentrouter", credentials: [first, second] });
-  assert.deepEqual(L.validateAll(page.saved()), []);
-});
-
-test("旧单个签到凭据自动显示为表单行并可扩展为多个账号", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "legacy-refresh" } }));
-  assert.equal(page.byLabel("签到凭据（credential）").value, "legacy-refresh");
-  const form = page.field("签到凭据（credential）");
-  assert.equal(form.children.find((child) => child.className === "list").children.at(-1).textContent, "添加签到凭据");
-  form.children.find((child) => child.className === "list").children.at(-1).fire("click");
-  page.byLabel("签到凭据（credential） 2").fire("input", "second-refresh");
-  await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().providers.main.checkin, {
-    type: "preset", preset: "xingchi", credentials: ["legacy-refresh", "second-refresh"],
-  });
-});
-
-
-test("签到凭据空字符串覆盖继承，嵌套重置恢复继承，预设和自定义草稿按图层隔离", async () => {
-  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-panel-jwt" } };
-  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { global, templates: { t: {} } }));
-  page.nav("t").fire("click");
-  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
-  page.byLabel("签到凭据（credential）").fire("input", "template-panel-jwt");
-  page.byLabel("签到方式").fire("change", "custom");
-  page.byLabel("自定义方式").fire("change", "code");
-  page.byLabel("异步函数体（source）").fire("input", "globalThis.executed = true; throw new Error('must not run');");
-  page.byLabel("签到凭据（credential）").fire("input", "");
-  await page.roots.save.fire("click");
-  assert.equal(page.saved().templates.t.checkin.credential, "", "不能将空字符串当成删除，否则会泄漏继承凭据给脚本");
-  assert.equal(L.mergedFor(page.saved(), page.saved().providers.main).checkin.credential, "");
-  page.field("签到凭据（credential）").children[0].children.find((el) => el.tag === "button").fire("click");
-  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
-  await page.roots.save.fire("click");
-  assert.equal(Object.hasOwn(page.saved().templates.t.checkin, "credential"), false);
-  page.byLabel("签到方式").fire("change", "disabled");
-  page.nav("全局设置").fire("click");
-  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
-  assert.equal(page.byLabel("自定义方式"), undefined);
-  page.nav("t").fire("click");
-  page.byLabel("签到方式").fire("change", "custom");
-  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
-  assert.match(page.byLabel("异步函数体（source）").value, /must not run/);
-  page.byLabel("签到方式").fire("change", "preset");
-  await page.roots.save.fire("click");
-  assert.equal(page.saved().templates.t.checkin.credential, global.checkin.credential);
-  assert.equal(page.saved().templates.t.checkin.type, "preset");
-  assert.equal(page.saved().global.checkin.credential, global.checkin.credential);
 });
 
 test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿按图层隔离", async () => {
@@ -737,7 +589,7 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", ()
     assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
   }
   assert.match(css, /\.sidebar\s*\{[^}]*top:\s*0;[^}]*max-height:\s*100vh;/);
-  for (const id of ["status", "save", "revert"]) assert.ok(html.includes(`id="${id}"`));
+  for (const id of ["status", "save", "revert", "migrate"]) assert.ok(html.includes(`id="${id}"`));
 });
 
 test("插件图标引用随包发布的 logo.svg", () => {

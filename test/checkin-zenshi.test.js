@@ -7,8 +7,8 @@ import { createProviderCheckin } from "../lib/provider-checkin.js";
 import { providerSettings } from "../lib/provider-config.js";
 
 const credential = "zenshi_session=0123456789abcdef0123456789abcdef; unrelated=discard-me";
-const base = { id: "zenshi-checkin", baseURL: "https://api.example/v1", key: "api-key", models: { test: {} },
-  checkin: { type: "preset", preset: "zenshi", credential } };
+const base = { id: "zenshi-checkin", baseURL: "https://api.example/v1", key: "api-key", cred: credential, models: { test: {} },
+  checkin: { type: "preset", preset: "zenshi" } };
 const json = (payload, status = 200) => Response.json(payload, { status });
 
 async function setup(t, respond) {
@@ -55,7 +55,7 @@ test("Zenshi preset refuses credentials without zenshi_session before making req
   const original = globalThis.fetch;
   globalThis.fetch = async () => { requests++; throw new Error("unexpected request"); };
   t.after(() => { globalThis.fetch = original; });
-  const run = createProviderCheckin({ ...base, checkin: { ...base.checkin, credential: "other=value" } });
+  const run = createProviderCheckin({ ...base, cred: "other=value" });
   assert.equal((await run()).outcome, "ineligible");
   assert.equal(requests, 0);
 });

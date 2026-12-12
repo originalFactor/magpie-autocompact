@@ -4,7 +4,7 @@
   const { ID_RE, isObj, clone, getPath, setPath, renameKey, asList, mergedFor, validateAll } = L;
 
   const $ = (id) => document.getElementById(id);
-  const sidebar = $("sidebar"), main = $("main"), status = $("status"), saveButton = $("save"), revertButton = $("revert");
+  const sidebar = $("sidebar"), main = $("main"), status = $("status"), saveButton = $("save"), revertButton = $("revert"), migrateButton = $("migrate");
 
   function h(tag, attrs, ...kids) {
     const el = document.createElement(tag);
@@ -64,6 +64,8 @@
     const dirty = dirtyNow();
     saveButton.disabled = !dirty;
     revertButton.disabled = !dirty;
+    migrateButton.hidden = !L.hasLegacyCheckinCredentials(state.options);
+    migrateButton.disabled = migrateButton.hidden;
     if (!dirty && status.className === "") showStatus("");
   }
   const dirtyNow = () => JSON.stringify(pruned(state.options)) !== state.saved;
@@ -390,8 +392,6 @@
         delete bucket.checkin; delete bucket.checkinCustomType;
         stash.set(ctx.layer, bucket);
       }
-      if (path.length === 2 && path[0] === "checkin" && path[1] === "credential" && value === undefined)
-        set(["checkin", "credentials"], undefined);
       set(path, value);
     } };
     const own = ctx.layer.checkin, inherited = ctx.inherited.checkin;
@@ -421,6 +421,7 @@
     const omniai = preset && effective.preset === "omniai";
     const apikeyCasa = preset && effective.preset === "apikey-casa";
     const agentrouter = preset && effective.preset === "agentrouter";
+    const agentrouterAccount = preset && effective.preset === "agentrouter-account";
     const zenshi = preset && effective.preset === "zenshi";
     const legacy = effective?.type === "module";
     const sourceDef = { path: ["checkin", "source"], label: code ? "异步函数体（source）" : "模块代码（source）", wide: true,
@@ -451,18 +452,20 @@
     return h("div", { class: "field wide stack" },
       field(ctx, def, picker),
       preset ? field(ctx, { path: ["checkin", "preset"], label: "签到预设", wide: true,
-        hint: agentrouter ? "AgentRouter 在 GitHub 登录时发放每日奖励，没有独立签到接口。credential 填 GitHub 登录 Cookie（需包含 user_session 或 __Host-user_session_same_site），只发往 github.com；不校验 GitHub 账号与当前 AgentRouter 账号是否一致。支持多个 Cookie 逐一签到。Base URL 必须为 HTTPS 站点根或 /v1。"
-          : omniai ? "OmniAI 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
-            : zenshi ? "Zenshi 每日签到和点数宝箱：credential 填写 zenshi_session 网页 Cookie；仅访问固定 Zenshi 官方站点，先确认账户与签到状态，再提交一次并回读确认；随后最多开启 20 次免费宝箱机会。不购买机会；使用北京时间日界限的本地防重标记；不支持 API Key 登录。"
-              : apikeyCasa ? "apikey.casa 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
-              : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；credential 直接填写网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },
+        hint: agentrouter ? "AgentRouter 在 GitHub 登录时发放每日奖励，没有独立签到接口。对应 API key 对象的 cred 填 GitHub 登录 Cookie（需包含 user_session 或 __Host-user_session_same_site），只发往 github.com；不校验 GitHub 账号与当前 AgentRouter 账号是否一致。Base URL 必须为 HTTPS 站点根或 /v1。"
+          : agentrouterAccount ? "AgentRouter 账号凭据登录也会发放每日奖励。对应 API key 对象的 cred 填 JSON 对象 {\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}；仅向同源 /api/user/login 发起登录。Turnstile 开启时此自动登录预设不可用。"
+          : omniai ? "OmniAI 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+            : zenshi ? "Zenshi 每日签到和点数宝箱：对应 API key 对象的 cred 填 zenshi_session 网页 Cookie；仅访问固定 Zenshi 官方站点，先确认账户与签到状态，再提交一次并回读确认；随后最多开启 20 次免费宝箱机会。不购买机会；使用北京时间日界限的本地防重标记；不支持 API Key 登录。"
+              : apikeyCasa ? "apikey.casa 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+              : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；对应 API key 对象的 cred 填网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },
       h("select", { "aria-label": "签到预设", onchange(e) { ctx.set(["checkin", "preset"], e.target.value); renderMain(); touch(); } },
         h("option", { value: "xingchi", selected: effective.preset === "xingchi" }, "Xingchi（签到+抽奖+盲盒）"),
         h("option", { value: "omniai", selected: omniai }, "OmniAI（refresh token 签到）"),
         h("option", { value: "apikey-casa", selected: apikeyCasa }, "apikey.casa（每日签到）"),
         h("option", { value: "agentrouter", selected: agentrouter }, "AgentRouter（GitHub OAuth 签到）"),
+        h("option", { value: "agentrouter-account", selected: agentrouterAccount }, "AgentRouter（账号登录签到）"),
         h("option", { value: "zenshi", selected: zenshi }, "Zenshi（网页 Cookie 每日签到）"),
-        ! ["xingchi", "omniai", "apikey-casa", "agentrouter", "zenshi"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
+        ! ["xingchi", "omniai", "apikey-casa", "agentrouter", "agentrouter-account", "zenshi"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
       custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" },
         h("select", { "aria-label": "自定义方式", onchange: (e) => switchMode(e.target.value) },
           h("option", { value: "code", selected: code }, "异步函数体"),
@@ -473,25 +476,7 @@
         h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
       custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
-      active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", wide: true,
-        hint: preset ? (agentrouter
-          ? "GitHub 登录 Cookie，需包含 user_session 或 __Host-user_session_same_site；不是 AgentRouter 站点 Cookie、API Key 或站点访问令牌。不会校验 GitHub 登录账号与当前 AgentRouter 账号是否相同，请确认 Cookie 对应账号。可添加多组 Cookie 逐一签到。"
-          : zenshi ? "Zenshi 网页 Cookie，需包含 zenshi_session；不是 API key。仅向 https://zenshi.cc.cd 发送此 Cookie。签到前校验平台账户与当日状态，POST 后回读确认，并在 stateDir/checkin-attempts/ 保存每日防重标记。"
-            : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。旧版单个 credential 自动显示为一行；可添加多行依次签到。`)
-          : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。旧版单个 credential 自动显示为一行；可添加多行依次调用脚本。清空输入会显式覆盖继承，重置恢复继承。" },
-        listEditor(ctx, { secret: true, label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", addLabel: "添加签到凭据", placeholder: preset ? (agentrouter ? "GitHub 登录 Cookie（user_session=…）" : zenshi ? "Zenshi 网页 Cookie（zenshi_session=…，必填）" : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token（必填）`) : "可选凭据" }, {
-          read: () => {
-            const local = ctx.layer.checkin;
-            if (Array.isArray(local?.credentials)) return local.credentials.map(String);
-            if (typeof local?.credential === "string") return [local.credential];
-            return asList(effective?.credentials ?? effective?.credential).map(String);
-          },
-          write: (items) => {
-            if (items.length === 1) { ctx.set(["checkin", "credentials"], undefined); ctx.set(["checkin", "credential"], items[0]); }
-            else if (items.length > 1) { ctx.set(["checkin", "credential"], undefined); ctx.set(["checkin", "credentials"], items); }
-            else { ctx.set(["checkin", "credentials"], undefined); ctx.set(["checkin", "credential"], ""); }
-          },
-        })) : null,
+      active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；每个 API key 账号会分别注册并执行签到。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
@@ -500,7 +485,7 @@
       active ? simple(ctx, { type: "int", path: ["checkin", "timeoutMs"], label: "签到超时（ms）", min: 100, def: 15000, hint: "至少 100 的整数，默认 15000；0 不允许。留空继承或使用默认值。" }) : null,
       custom ? h("details", {}, h("summary", {}, "ctx 与返回结果约定"),
         h("div", { class: "stack" },
-          h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 与 ctx.refreshToken 为配置的签到凭据和刷新令牌，未配置时为空字符串；不会自动用作请求认证，自定义签到不会自动刷新。"),
+          h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 是当前 API key 对象的 cred，ctx.refreshToken 来自可选 checkin.refreshToken；未配置时为空字符串，不会自动用作请求认证，自定义签到不会自动刷新。"),
           h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用超时、http1Only 和 TLS 设置，redirect 为 error。它不会自动添加认证；如需认证，请显式传入 headers: ctx.headers。"),
           h("p", { class: "hint" }, "返回 { outcome: \"done\" } 等结果。Magpie outcome：claimed、done、ineligible、inactive、captcha、failed。错误默认返回安全提示，不回显凭据。"))) : null);
   }
@@ -648,13 +633,14 @@
         return h("fieldset", { class: "chips" }, h("legend", {}, label),
           shown.map((value) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: current.includes(value), onchange(e) { toggle(value, e.target.checked); sync(); } }), value)));
       };
-      const poolNames = Object.keys(mergedFor(state.options, ctx.layer).keyPools ?? {});
-      const currentPools = asList(model.keyPools ?? model.keyPool).map(String);
-      const poolSelection = poolNames.length ? chips("可用密钥池（留空表示全部）", poolNames, currentPools, (pool, on) => {
-        const selected = asList(cur().keyPools ?? cur().keyPool).map(String).filter((value) => value !== pool);
-        if (on) selected.push(pool);
-        delete cur().keyPool;
-        setPath(cur(), ["keyPools"], selected.length ? selected : undefined);
+      const keyConfig = mergedFor(state.options, ctx.layer).key ?? mergedFor(state.options, ctx.layer).apiKey;
+      const keyEntries = keyConfig === undefined ? [] : Array.isArray(keyConfig) ? keyConfig : [keyConfig];
+      const keyIds = keyEntries.map((entry, index) => entry && typeof entry === "object" ? (entry.id ?? `key-${index + 1}`) : `key-${index + 1}`);
+      const selectedKeys = asList(model.keys).map(String);
+      const keySelection = keyIds.length ? chips("可用 key / pool（留空表示全部）", keyIds, selectedKeys, (keyId, on) => {
+        const selected = asList(cur().keys).map(String).filter((value) => value !== keyId);
+        if (on) selected.push(keyId);
+        setPath(cur(), ["keys"], selected.length ? selected : undefined);
       }) : null;
       const modality = (kind, label) => {
         const path = ["modalities", kind];
@@ -693,7 +679,7 @@
           text("上游模型 ID", ["id"], alias),
           h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕")),
         text("显示名称", ["name"], alias),
-        poolSelection,
+        keySelection,
         h("div", { class: "model-grid" },
           tri("工具调用", "tool_call", true), tri("推理", "reasoning", false), tri("temperature", "temperature", true), tri("附件", "attachment", false)),
         h("div", { class: "model-grid" }, num("上下文上限（token）", ["limit", "context"]), num("输出上限（token）", ["limit", "output"])),
@@ -736,8 +722,7 @@
     ] });
     out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
-      { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换；也可在下方定义多个按模型选择的密钥池。" },
-      { type: "keyPools", path: ["keyPools"], label: "密钥池", wide: true, hint: "按池分组管理密钥；模型可选择一个或多个池，未指定时所有池均可用。" },
+      { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "字符串或 JSON 数组。每项注册为独立 Magpie 账号；对象可绑定 cred（签到凭据），池对象可用 keys。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
@@ -774,7 +759,7 @@
       B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
     ] });
     out.push({ title: "供应商签到", fields: [
-      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "全局 → 引用模板（按顺序）→ 供应商递归合并；重置恢复继承，关闭会覆盖继承的签到配置。选择预设或自定义，切换保留凭据与草稿。" },
+      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，每个账号独立注册。" },
     ] });
     out.push({ title: "诊断与存储", fields: [
       B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
@@ -785,9 +770,16 @@
 
   function renderField(ctx, def) {
     switch (def.type) {
-      case "urls": case "keys": return urlOrKeyField(ctx, def);
+      case "urls": return urlOrKeyField(ctx, def);
+      case "keys": return urlOrKeyField(ctx, def);
+      case "keyConfig": {
+        const value = getPath(ctx.layer, def.path) ?? ctx.layer.apiKey;
+        return field(ctx, def, h("input", { type: "password", class: "mono", autocomplete: "off", spellcheck: "false", "aria-label": def.label,
+          value: value === undefined ? "" : JSON.stringify(value), placeholder: '"sk-…" 或 [{"key":"sk-…","cred":"…"},{"id":"pool1","name":"Pool 1","keys":["sk-…"]}]',
+          onchange(e) { try { const parsed = e.target.value.trim() ? JSON.parse(e.target.value) : undefined; if (parsed !== undefined && typeof parsed !== "string" && !Array.isArray(parsed) && !isObj(parsed)) throw new Error("必须是字符串、数组或对象"); e.target.classList.remove("bad"); ctx.set(def.path, parsed); ctx.set(["apiKey"], undefined); touch(); }
+            catch (error) { e.target.classList.add("bad"); showStatus(`API key JSON 无效：${error.message}`, "error"); } } }));
+      }
       case "json": return control(ctx, def);
-      case "keyPools": return keyPoolsField(ctx, def);
       case "headers": return headersField(ctx, def);
       case "prompt": return promptField(ctx, def);
       case "templates": return templatesField(ctx, def);
@@ -933,6 +925,19 @@
       touch();
     }
   }
+  async function migrateAndSave() {
+    if (state.sel.kind === "json" && !applyJson()) return;
+    try {
+      const result = L.migrateLegacyCheckinCredentials(state.options);
+      state.options = result.options;
+      if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
+      renderMain(); touch();
+      showStatus(`已迁移 ${result.accounts} 个 API key 账号的签到凭据，正在保存…`);
+      await save();
+    } catch (error) {
+      showStatus(`迁移失败：${error.message ?? error}`, "error");
+    }
+  }
   async function revert() {
     state.options = JSON.parse(state.saved);
     if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
@@ -942,6 +947,7 @@
 
   saveButton.addEventListener("click", save);
   revertButton.addEventListener("click", revert);
+  migrateButton.addEventListener("click", migrateAndSave);
   addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (!saveButton.disabled) save(); } });
   addEventListener("beforeunload", (e) => { if (dirtyNow()) { e.preventDefault(); e.returnValue = ""; } });
 

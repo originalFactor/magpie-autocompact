@@ -39,13 +39,28 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
     return Response.json({ total_usage: "123.5" });
   });
   const config = { ...base, protocol: "anthropic", baseURL: [base.baseURL, "https://other.example/v1"],
-    key: [` ${base.key} `, "second-key", base.key, " second-key "], http1Only: true, rejectUnauthorized: false,
+    key: { id: "pool", name: "Billing pool", keys: [{ key: ` ${base.key} `, cred: "cred-a" }, "second-key", base.key, { key: " second-key ", cred: "cred-b" }] }, http1Only: true, rejectUnauthorized: false,
     headers: { "x-custom": "billing-header", authorization: "Bearer stale-header", "x-api-key": "stale-header", "api-key": "stale-header" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests, 0, "registration must not fetch balance");
   assert.deepEqual(await hooks.auth.usage(() => { throw new Error("Must not consult saved auth"); }), windowFor(28.03));
   assert.equal(requests, 4);
   assert.deepEqual(credentials.sort(), ["Bearer configured-key", "Bearer configured-key", "Bearer second-key", "Bearer second-key"]);
+});
+
+
+test("separate API key accounts receive isolated balance windows", async (t) => {
+  const { Provider02 } = await import("../autocompact.provider.js");
+  mockFetch(t, async (url, init) => {
+    const key = init.headers.get("authorization");
+    if (url.pathname.endsWith("subscription")) return Response.json({ hard_limit_usd: key === "Bearer account-a" ? 10 : 20 });
+    return Response.json({ total_usage: key === "Bearer account-a" ? 200 : 500 });
+  });
+  const options = { providers: { billing: { baseURL: "https://billing.example/v1", models: ["test"], key: ["account-a", "account-b"] } } };
+  const hooks = [await plugin(client, options), await Provider02(client, options)];
+  assert.deepEqual(hooks.map(({ auth }) => auth.provider), ["billing", "billing-key-2"]);
+  assert.deepEqual(await hooks[0].auth.usage(), windowFor(8));
+  assert.deepEqual(await hooks[1].auth.usage(), windowFor(15));
 });
 
 test("balance modes accept legacy booleans and omit usage when disabled", async (t) => {
@@ -58,6 +73,7 @@ test("balance modes accept legacy booleans and omit usage when disabled", async 
   }
   assert.equal(requests, 0);
   for (const balance of [null, "true", "false", "", "OpenAI", 0, {}, []]) assert.throws(() => providerSettings({ ...base, balance }, base.id), /balance/);
+  for (const balance_key of ["", "  ", 1, {}, []]) assert.throws(() => providerSettings({ ...base, balance_key }, base.id), /balance_key/);
   for (const balance of [undefined, true, false, "openai", "sub2api", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
 });
 
@@ -75,7 +91,7 @@ test("Sub2API mode lazily queries only usage on the first API base with each nor
     return Response.json({ isValid: true, remaining: init.headers.get("authorization") === "Bearer configured-key" ? "12.25" : 4 });
   });
   const config = { ...base, balance: "sub2api", protocol: "anthropic", http1Only: true, rejectUnauthorized: false,
-    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"], key: [base.key, "second-key", ` ${base.key} `],
+    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"], key: { id: "pool", keys: [base.key, "second-key", ` ${base.key} `] },
     headers: { "x-custom": "retained", "x-api-key": "stale", "api-key": "stale" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests.length, 0);
@@ -83,12 +99,37 @@ test("Sub2API mode lazily queries only usage on the first API base with each nor
   assert.equal(requests.length, 2);
 });
 
-test("explicit OpenAI mode preserves the billing calculation", async (t) => {
+ test("explicit OpenAI mode preserves the billing calculation", async (t) => {
   mockFetch(t, async (url) => {
     assert.match(url.pathname, /^\/v1\/dashboard\/billing\/(subscription|usage)$/);
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 20 } : { total_usage: 125 });
   });
   assert.deepEqual(await providerUsage({ ...base, balance: "openai" }), windowFor(18.75));
+});
+
+test("balance_key takes precedence for balance queries without changing inference keys", async (t) => {
+  const credentials = [];
+  mockFetch(t, async (url, init) => {
+    credentials.push(init.headers.get("authorization"));
+    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
+  });
+  const config = { ...base, balance_key: "balance-only-key" };
+  assert.deepEqual(await providerUsage(config), windowFor(9));
+  assert.deepEqual(credentials, ["Bearer balance-only-key", "Bearer balance-only-key"]);
+  assert.deepEqual(config.key, "configured-key", "balance queries must not mutate inference credentials");
+});
+
+test("key-bound balance_key overrides only its own key in an account pool", async (t) => {
+  const credentials = [];
+  mockFetch(t, async (url, init) => {
+    credentials.push(init.headers.get("authorization"));
+    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 0 });
+  });
+  await providerUsage({ ...base, key: [
+    { key: "inference-a", balance_key: "balance-a" },
+    { key: "inference-b" },
+  ] });
+  assert.deepEqual(credentials.sort(), ["Bearer balance-a", "Bearer inference-b", "Bearer inference-b", "Bearer balance-a"].sort());
 });
 
 test("Sub2API uses remaining without cent conversion and rejects missing, invalid or unlimited amounts", async (t) => {

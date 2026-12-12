@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
 
-const base = { id: "apikey-casa-checkin", baseURL: "https://casa.example/deploy/v1", key: "inference-secret",
+const base = { id: "apikey-casa-checkin", baseURL: "https://casa.example/deploy/v1", key: "inference-secret", cred: "initial-refresh-token",
   models: { test: {} }, headers: { cookie: "inference-cookie", "x-api-key": "inference-key" },
-  checkin: { type: "preset", preset: "apikey-casa", credential: "initial-refresh-token" } };
+  checkin: { type: "preset", preset: "apikey-casa" } };
 const envelope = (data, status = 200) => Response.json({ code: 0, data }, { status });
 
 async function setup(t, respond) {
